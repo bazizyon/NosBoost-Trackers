@@ -1013,19 +1013,19 @@ namespace RaidHistory {
             return std::any_of(R.Members.begin(), R.Members.end(), [&](const Member& M) { return M.Id == Id; });
         }
 
-        bool Matches(const Raid& R) {
+        bool Matches(const Raid& R, const int Upto = FilterCount) {
             if (Filters[CharacterFilter] == ThisCharacter && SelfId && R.Self != SelfId) return false;
             if (Filters[CharacterFilter] >= 0 && R.Self != Filters[CharacterFilter]) return false;
-            if (Filters[RaidFilter] >= 0 && RaidKey(R) != Filters[RaidFilter]) return false;
-            if (Filters[SpFilter] >= 0) {
+            if (Upto > RaidFilter && Filters[RaidFilter] >= 0 && RaidKey(R) != Filters[RaidFilter]) return false;
+            if (Upto > SpFilter && Filters[SpFilter] >= 0) {
                 const Member* Me = SelfIn(R);
                 if (!Me) return false;
                 bool Used = Me->Morph == Filters[SpFilter];
                 for (const auto& [At, Morph] : Me->MorphChanges) Used = Used || Morph == Filters[SpFilter];
                 if (!Used) return false;
             }
-            if (Filters[PlayerFilter] >= 0 && !HasMember(R, Filters[PlayerFilter])) return false;
-            if (Filters[ResultFilter] >= 0 && R.Result != Filters[ResultFilter]) return false;
+            if (Upto > PlayerFilter && Filters[PlayerFilter] >= 0 && !HasMember(R, Filters[PlayerFilter])) return false;
+            if (Upto > ResultFilter && Filters[ResultFilter] >= 0 && R.Result != Filters[ResultFilter]) return false;
             return true;
         }
 
@@ -1065,35 +1065,14 @@ namespace RaidHistory {
 
         void FillPickers() {
             FilteredFrom = History.size();
-            std::set<int> Types, Morphs;
-            std::map<int, int> Together;
-            PlayerNames.clear();
-            for (const Raid& R : History) {
-                Types.insert(RaidKey(R));
-                if (const Member* Me = SelfIn(R)) {
-                    if (IsSp(Me->Morph)) Morphs.insert(Me->Morph);
-                    for (const auto& [At, Morph] : Me->MorphChanges) {
-                        if (IsSp(Morph)) Morphs.insert(Morph);
-                    }
-                }
-                for (const Member& M : R.Members) {
-                    if (M.Id == R.Self) continue;
-                    Together[static_cast<int>(M.Id)]++;
-                    if (!M.Name.empty()) PlayerNames[static_cast<int>(M.Id)] = Wide(M.Name);
-                }
-            }
-            std::vector<int> Players;
-            for (const auto& [Id, Count] : Together) Players.push_back(Id);
-            std::stable_sort(Players.begin(), Players.end(), [&](const int A, const int B) { return Together[A] > Together[B]; });
-            FillPicker(RaidFilter, L"All raids", {Types.begin(), Types.end()}, &RaidName);
-            FillPicker(SpFilter, L"All specialists", {Morphs.begin(), Morphs.end()}, &SpName);
-            FillPicker(PlayerFilter, L"Anyone", Players, &PlayerName);
-            FillPicker(ResultFilter, L"Any result", {Won, Failed}, &ResultName);
-
             std::map<int, std::wstring> Characters;
+            PlayerNames.clear();
             for (const Raid& R : History) {
                 if (const Member* Me = SelfIn(R); Me && !Me->Name.empty()) Characters[static_cast<int>(R.Self)] = Wide(Me->Name);
                 else Characters.try_emplace(static_cast<int>(R.Self), L"#" + std::to_wstring(R.Self));
+                for (const Member& M : R.Members) {
+                    if (M.Id != R.Self && !M.Name.empty()) PlayerNames[static_cast<int>(M.Id)] = Wide(M.Name);
+                }
             }
             if (WidgetKit::Dropdown* Picker = Pickers[CharacterFilter]) {
                 std::vector<std::wstring> Items{L"This character", L"All characters"};
@@ -1108,6 +1087,41 @@ namespace RaidHistory {
                 Picker->SetItems(std::move(Items));
                 Picker->SetSelected(Selected);
             }
+
+            std::set<int> Types;
+            for (const Raid& R : History) {
+                if (Matches(R, RaidFilter)) Types.insert(RaidKey(R));
+            }
+            FillPicker(RaidFilter, L"All raids", {Types.begin(), Types.end()}, &RaidName);
+
+            std::set<int> Morphs;
+            for (const Raid& R : History) {
+                const Member* Me = Matches(R, SpFilter) ? SelfIn(R) : nullptr;
+                if (!Me) continue;
+                if (IsSp(Me->Morph)) Morphs.insert(Me->Morph);
+                for (const auto& [At, Morph] : Me->MorphChanges) {
+                    if (IsSp(Morph)) Morphs.insert(Morph);
+                }
+            }
+            FillPicker(SpFilter, L"All specialists", {Morphs.begin(), Morphs.end()}, &SpName);
+
+            std::map<int, int> Together;
+            for (const Raid& R : History) {
+                if (!Matches(R, PlayerFilter)) continue;
+                for (const Member& M : R.Members) {
+                    if (M.Id != R.Self) Together[static_cast<int>(M.Id)]++;
+                }
+            }
+            std::vector<int> Players;
+            for (const auto& [Id, Count] : Together) Players.push_back(Id);
+            std::stable_sort(Players.begin(), Players.end(), [&](const int A, const int B) { return Together[A] > Together[B]; });
+            FillPicker(PlayerFilter, L"Anyone", Players, &PlayerName);
+
+            std::set<int> Results;
+            for (const Raid& R : History) {
+                if (Matches(R, ResultFilter) && (R.Result == Won || R.Result == Failed)) Results.insert(R.Result);
+            }
+            FillPicker(ResultFilter, L"Any result", {Results.begin(), Results.end()}, &ResultName);
         }
 
         bool AnyPickerOpen() {
@@ -1589,6 +1603,7 @@ namespace RaidHistory {
 
         void SetFilter(const int Which, const int Value) {
             Filters[Which] = Value;
+            FilteredFrom = static_cast<size_t>(-1);
             const auto& Values = PickerValues[Which];
             const auto Found = std::find(Values.begin(), Values.end(), Value);
             if (Pickers[Which]) Pickers[Which]->SetSelected(Found == Values.end() ? 0 : static_cast<int>(Found - Values.begin()));
@@ -1749,6 +1764,7 @@ namespace RaidHistory {
             const int Which = static_cast<int>(reinterpret_cast<intptr_t>(Argument));
             const auto& Values = PickerValues[Which];
             Filters[Which] = Index >= 0 && Index < static_cast<int>(Values.size()) ? Values[Index] : -1;
+            FilteredFrom = static_cast<size_t>(-1);
             PageIndex = 0;
             if (Current != View::Stats) Current = View::List;
             Go(Current);
@@ -2127,6 +2143,7 @@ namespace RaidHistory {
         if (!PageWidget) return;
         if (const long Id = GameData::PlayerId(); Id && Id != SelfId) {
             SelfId = Id;
+            FilteredFrom = static_cast<size_t>(-1);
             Revision++;
         }
         for (WidgetKit::Dropdown* Picker : Pickers) {
