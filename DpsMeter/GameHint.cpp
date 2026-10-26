@@ -157,7 +157,10 @@ namespace GameHint {
         if (!Hint->isVisible) {
             Hint->isVisible = true;
             Hint->BubbleUp();
+            return;
         }
+        const TLBSWidgetList* Siblings = Hint->parent ? Hint->parent->childrenList : nullptr;
+        if (Siblings && Siblings->count && Siblings->list[Siblings->count - 1] != Hint) Hint->BubbleUp();
     }
 
     void Hide() {
