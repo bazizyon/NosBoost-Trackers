@@ -54,6 +54,8 @@ namespace Records {
     int16_t SkillIcon(int SkillVnum);
     std::wstring MapLabel(int MapId);
     std::wstring MinimapMapName(const TLBSWidget* Root);
+    TLBSWidget* ChildOfClass(const TLBSWidget* Parent, const char* ClassName, int Nth = 1);
+    int InventoryVnum(const TLBSWidget* Root, int Type, int Slot);
 
     inline const Color Plain(255, 255, 255, 255);
     inline const Color Hint(255, 190, 190, 190);

@@ -43,6 +43,7 @@ namespace {
     void OnRawPacket(const char* Packet, const bool IsSend) {
         RaidHistory::OnRawPacket(Packet, IsSend);
         ExpSession::OnRawPacket(Packet, IsSend);
+        Sales::OnRawPacket(Packet, IsSend);
     }
 }
 
@@ -60,6 +61,7 @@ extern "C" {
         DpsMeter::Startup(Host);
         ExpSession::Startup(Host);
         RaidHistory::Startup(Host);
+        Sales::Startup(Host);
         Host->SetRawPacketObserver(&OnRawPacket);
         ActiveHost = Host;
     }
@@ -67,6 +69,7 @@ extern "C" {
     __declspec(dllexport) void ModShutdown() {
         if (ActiveHost) ActiveHost->SetRawPacketObserver(nullptr);
         ActiveHost = nullptr;
+        Sales::Shutdown();
         RaidHistory::Shutdown();
         ExpSession::Shutdown();
         DpsMeter::Shutdown();
@@ -78,6 +81,7 @@ extern "C" {
 
     __declspec(dllexport) void ModTick(const TLBSWidget* RootWidget, const TickContext tickContext) {
         ExpSession::Tick(const_cast<TLBSWidget*>(RootWidget), tickContext);
+        Sales::Tick(const_cast<TLBSWidget*>(RootWidget));
     }
 
     __declspec(dllexport) void ModToggleMainWindow() {

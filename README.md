@@ -1,6 +1,6 @@
 # Trackers
 
-A NosBoost mod that keeps track of your damage, your levelling and your raids. One window in the mods menu (F9) has a tab for each.
+A NosBoost mod that keeps track of your damage, your levelling, your raids and your trades and sales. One window in the mods menu (F9) has a tab for each.
 
 ## DPS Meter
 
@@ -24,6 +24,14 @@ A NosBoost mod that keeps track of your damage, your levelling and your raids. O
 - Each player's boss damage, total damage, crits, misses, deaths and specialist, and their damage per skill.
 - Filter by character, raid, specialist, the people you raided with and the result.
 - Stats per raid, per specialist and per player.
+
+## Sales
+
+- Every finished trade is saved: who with, the gold and items you gave and got.
+- Every NosBazaar listing you collect is saved: the item, how many sold, the price, the gold received and the listing tax, sold out, partly sold or not sold.
+- Every NosBazaar buy is saved: the item, how many, the price each and who sold it.
+- Filter by character, trades, bazaar sales or bazaar buys, item, trade partner and bazaar result.
+- Stats per item (sold and bought, average price each way, gold earned and spent) and per trade partner.
 
 ## Install
 

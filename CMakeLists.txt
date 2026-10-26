@@ -31,6 +31,7 @@ add_library(Trackers SHARED
         DpsMeter/GameHint.cpp
         ExpSession/ExpSession.cpp
         RaidHistory/RaidHistory.cpp
+        Sales/Sales.cpp
         WidgetKit/WidgetKit.cpp
         WidgetKit/Dropdown.cpp
         ${imgui_SOURCE_DIR}/imgui.cpp

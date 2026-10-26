@@ -404,6 +404,42 @@ namespace Records {
         return {};
     }
 
+    TLBSWidget* ChildOfClass(const TLBSWidget* Parent, const char* ClassName, const int Nth) {
+        const TLBSWidgetList* Children = Parent ? Parent->childrenList : nullptr;
+        if (!Children || !Children->list) return nullptr;
+        int Seen = 0;
+        for (uint32_t i = 0; i < Children->count; i++) {
+            TLBSWidget* Child = Children->list[i];
+            if (Child && IsClass(Child, ClassName) && ++Seen == Nth) return Child;
+        }
+        return nullptr;
+    }
+
+    int InventoryVnum(const TLBSWidget* Root, const int Type, const int Slot) {
+        const TLBSWidgetList* Children = Root ? Root->childrenList : nullptr;
+        if (!Children || !Children->list || Type < 0 || Type > 2) return 0;
+        for (uint32_t i = 0; i < Children->count; i++) {
+            const TLBSWidget* Child = Children->list[i];
+            if (!Child || !IsClass(Child, "TNTCharacterInventoryInfoWidget")) continue;
+            uintptr_t List = 0, Entries = 0;
+            uint32_t Count = 0;
+            if (!Copy(&List, reinterpret_cast<uintptr_t>(Child) + 0x228 + Type * 4, 4) || !List
+                || !Copy(&Entries, List + 4, 4) || !Copy(&Count, List + 8, 4) || Count > 512) return 0;
+            for (uint32_t k = 0; k < Count; k++) {
+                uintptr_t Record = 0, Item = 0, Definition = 0;
+                uint8_t ItemType = 0;
+                uint16_t ItemSlot = 0;
+                uint32_t Vnum = 0;
+                if (!Copy(&Record, Entries + k * 4, 4) || !Record || !Copy(&Item, Record, 4) || !Item) continue;
+                if (!Copy(&ItemType, Item + 0x1C, 1) || !Copy(&ItemSlot, Item + 0x1E, 2)) continue;
+                if (ItemType != Type || ItemSlot != Slot) continue;
+                if (Copy(&Definition, Item + 0x08, 4) && Definition && Copy(&Vnum, Definition + 0x30, 4)) return static_cast<int>(Vnum);
+            }
+            return 0;
+        }
+        return 0;
+    }
+
     TEWGraphicButtonWidget* AddHitArea(const ModHost* Host, TLBSWidget* Parent, const int16_t X, const int16_t Y,
                                        const int16_t Width, const int16_t Height) {
         auto* Area = Widget::Create<TEWGraphicButtonWidget>(Host);

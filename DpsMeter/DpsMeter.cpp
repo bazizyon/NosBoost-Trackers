@@ -257,7 +257,7 @@ namespace {
     Clock::time_point LastMobRefresh;
 
     constexpr uint16_t SettingsWidth = 760;
-    constexpr int PageCount = 3;
+    constexpr int PageCount = 4;
     constexpr int16_t PageTabsTop = 42;
     constexpr int16_t PageShift = 36;
     constexpr int16_t HelpWidth = 22;
@@ -409,7 +409,7 @@ namespace {
         Config.SplitFights = GetPrivateProfileIntA("DpsMeter", "SplitFights", 1, Path.c_str()) != 0;
         Config.FightSeconds = std::max(1, static_cast<int>(GetPrivateProfileIntA("DpsMeter", "FightSeconds", 5, Path.c_str())));
         Config.SplitOnMap = GetPrivateProfileIntA("DpsMeter", "SplitOnMap", 1, Path.c_str()) != 0;
-        Config.Page = std::clamp(static_cast<int>(GetPrivateProfileIntA("Trackers", "Page", 0, Path.c_str())), 0, 2);
+        Config.Page = std::clamp(static_cast<int>(GetPrivateProfileIntA("Trackers", "Page", 0, Path.c_str())), 0, PageCount - 1);
         Config.SettingsX = static_cast<int>(GetPrivateProfileIntA("Trackers", "X", -1, Path.c_str()));
         Config.SettingsY = static_cast<int>(GetPrivateProfileIntA("Trackers", "Y", -1, Path.c_str()));
     }
@@ -1569,8 +1569,8 @@ namespace {
             Place(Pages[i], 0, PageShift, SettingsWidth, 600);
             Attach(SettingsWindow, Pages[i]);
         }
-        const wchar_t* PageNames[PageCount] = {L"DPS Meter", L"EXP", L"Raids"};
-        constexpr int16_t TabWidth = (SettingsWidth - 2 * Pad - 2 * 6) / PageCount;
+        const wchar_t* PageNames[PageCount] = {L"DPS Meter", L"EXP", L"Raids", L"Sales"};
+        constexpr int16_t TabWidth = (SettingsWidth - 2 * Pad - (PageCount - 1) * 6) / PageCount;
         for (int i = 0; i < PageCount; i++) {
             PageTabs[i] = WidgetKit::CreateTab(CachedHost, static_cast<int16_t>(Pad + i * (TabWidth + 6)), PageTabsTop, TabWidth,
                                                PageNames[i], &OnPageTab, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
@@ -1632,6 +1632,7 @@ namespace {
         PageHeights[0] = static_cast<uint16_t>(PageShift + Y + 6);
         if (Pages[1]) PageHeights[1] = static_cast<uint16_t>(PageShift + ExpSession::BuildPage(Pages[1], SettingsWidth));
         if (Pages[2]) PageHeights[2] = static_cast<uint16_t>(PageShift + RaidHistory::BuildPage(Pages[2], SettingsWidth));
+        if (Pages[3]) PageHeights[3] = static_cast<uint16_t>(PageShift + Sales::BuildPage(Pages[3], SettingsWidth));
         ShowPage(Config.Page);
         SyncSettingsChecks();
         SettingsPlaced = false;
@@ -1652,6 +1653,10 @@ namespace {
         }
         if (ActivePage == 2) {
             RaidHistory::TickPage(Root, Context);
+            return;
+        }
+        if (ActivePage == 3) {
+            Sales::TickPage(Root, Context);
             return;
         }
         if (ActivePage != 0) {
@@ -1710,6 +1715,7 @@ namespace {
         }
         ExpSession::ResetView();
         RaidHistory::ResetView();
+        Sales::ResetView();
         SyncSettingsChecks();
         Show(SettingsWindow, true);
         SettingsWindow->BubbleUp();
@@ -1771,6 +1777,7 @@ namespace DpsMeter {
             DpsPage = nullptr;
             ExpSession::ForgetPage();
             RaidHistory::ForgetPage();
+            Sales::ForgetPage();
             TargetWidget = nullptr;
             GameHint::Destroy();
             AttachedRoot = Root;
