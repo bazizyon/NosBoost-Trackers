@@ -384,8 +384,18 @@ namespace {
     std::string SettingsPath() {
         char Path[MAX_PATH];
         GetModuleFileNameA(nullptr, Path, MAX_PATH);
-        std::string Dir(Path);
-        return Dir.substr(0, Dir.find_last_of("\\/") + 1) + "mods\\Trackers\\DpsMeter.ini";
+        std::string Mods(Path);
+        Mods = Mods.substr(0, Mods.find_last_of("\\/") + 1) + "mods\\";
+        const std::string Shared = Mods + "Trackers\\DpsMeter.ini";
+        const char* Account = CachedHost && CachedHost->AccountName ? CachedHost->AccountName() : "";
+        if (!*Account) return Shared;
+        const std::string Folder = Mods + "Trackers\\accounts\\" + Account + "\\";
+        CreateDirectoryA((Mods + "Trackers").c_str(), nullptr);
+        CreateDirectoryA((Mods + "Trackers\\accounts").c_str(), nullptr);
+        CreateDirectoryA(Folder.c_str(), nullptr);
+        const std::string Own = Folder + "DpsMeter.ini";
+        if (GetFileAttributesA(Own.c_str()) == INVALID_FILE_ATTRIBUTES) CopyFileA(Shared.c_str(), Own.c_str(), TRUE);
+        return Own;
     }
 
     void LoadSettings() {
