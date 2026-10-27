@@ -739,6 +739,9 @@ namespace Sales {
         int MenuDeal = -1;
         bool ConfirmDelete = false;
         WidgetKit::Tab ListButton, StatsButton;
+        TLBSWidget* OpenToggle = nullptr;
+        bool ShowOpen = false;
+        std::vector<int64_t> OpenShown;
         WidgetKit::Tab KindButtons[2];
 
         struct Card {
@@ -803,6 +806,37 @@ namespace Sales {
 
         const Deal* DealAt(const int Index) {
             return Index >= 0 && Index < static_cast<int>(History.size()) ? &History[Index] : nullptr;
+        }
+
+        int OpenTarget(const int Index) {
+            return -2 - Index;
+        }
+
+        const Listing* OpenAt(const int Target) {
+            const int Index = -2 - Target;
+            if (Index < 0 || Index >= static_cast<int>(OpenShown.size())) return nullptr;
+            const auto Found = Listings.find(OpenShown[Index]);
+            return Found == Listings.end() ? nullptr : &Found->second;
+        }
+
+        std::vector<int64_t> OpenListings() {
+            std::vector<int64_t> Ids;
+            if (!ShowOpen || (Filters[TypeFilter] >= 0 && Filters[TypeFilter] != Bazaar) || Filters[PlayerFilter] >= 0 || Filters[ResultFilter] >= 0) {
+                return Ids;
+            }
+            for (const auto& [Id, L] : Listings) {
+                if (Filters[CharacterFilter] == ThisCharacter && SelfId && L.Self != SelfId) continue;
+                if (Filters[CharacterFilter] >= 0 && L.Self != Filters[CharacterFilter]) continue;
+                if (Filters[ItemFilter] >= 0 && L.Vnum != Filters[ItemFilter]) continue;
+                Ids.push_back(Id);
+            }
+            std::stable_sort(Ids.begin(), Ids.end(), [](const int64_t A, const int64_t B) {
+                const Listing& La = Listings[A];
+                const Listing& Lb = Listings[B];
+                if (!La.ListedAt != !Lb.ListedAt) return !La.ListedAt;
+                return La.ListedAt > Lb.ListedAt;
+            });
+            return Ids;
         }
 
         std::map<int, std::wstring> PartnerNames;
@@ -927,6 +961,7 @@ namespace Sales {
             Show(Heading, Current == View::List);
             for (TEWLabel* Line : Lines) Show(Line, Current != View::List);
             for (Card& C : Cards) Show(C.Box, Current == View::List);
+            Show(OpenToggle, Current == View::List);
             if (Current == View::List) Grid.SetColumns({});
         }
 
@@ -1059,21 +1094,58 @@ namespace Sales {
             }
         }
 
+        void FillOpenCard(Card& C, const Listing& L) {
+            static const Color StripOpen(255, 60, 190, 220);
+            const auto TextWidth = static_cast<int16_t>(MainWidth - 50);
+            PlaceLine(C.Line2, CardTextX, TextWidth);
+            PlaceLine(C.Line3, CardTextX, static_cast<int16_t>(TextWidth - 166));
+            Show(C.Tag2, false);
+            Show(C.Tag3, false);
+            SetColor(C.Strip, StripOpen);
+            WidgetKit::SetItemIcon(C.Icon, GameData::ItemIcon(L.Vnum));
+            WidgetKit::SetItemIcon(C.Icon2, -1);
+            if (!L.Info.empty()) SetText(C.Name, GearTitle(L.Vnum, L.Rare, L.Upgrade), RarityColor(L.Rare), TextWidth - 216);
+            else SetText(C.Name, ItemName(L.Vnum) + L" x" + Thousands(L.Amount), Gold, TextWidth - 216);
+            SetText(C.Result, L"On sale " + std::to_wstring(L.Sold) + L"/" + std::to_wstring(L.Amount), L.Sold ? Gold : Plain, 90);
+            SetText(C.When, L.ListedAt ? Ago(L.ListedAt) : L"Time unknown", L.ListedAt ? Hint : Bad, 110);
+            SetText(C.Net, L"", Plain, 160);
+            const int64_t Unit = L.Package && L.Amount > 0 ? L.Price / L.Amount : L.Price;
+            std::wstring Line2 = Thousands(Unit) + L" each, " + Thousands(L.Amount - L.Sold) + L" left";
+            if (L.Tax >= 0) Line2 += L", tax " + Thousands(L.Tax);
+            SetText(C.Line2, Line2, Plain, TextWidth);
+            if (!L.ListedAt) SetText(C.Line3, L"Listing time was missed", Bad, TextWidth - 166);
+            else SetText(C.Line3, L"On the bazaar for " + Span(NowMs() - L.ListedAt), Hint, TextWidth - 166);
+            Show(C.Bar, true);
+            if (C.Bar) {
+                const float Fill = L.Amount > 0 ? std::clamp(static_cast<float>(L.Sold) / static_cast<float>(L.Amount), 0.0f, 1.0f) : 0.0f;
+                if (C.Bar->fillPercent != Fill) C.Bar->fillPercent = Fill;
+            }
+        }
+
         void RefreshList() {
             const auto Order = Filtered();
-            const int PageCount = PageCountFor(static_cast<int>(Order.size()), CardCount);
+            OpenShown = OpenListings();
+            const int OpenCount = static_cast<int>(OpenShown.size());
+            const int Total = OpenCount + static_cast<int>(Order.size());
+            const int PageCount = PageCountFor(Total, CardCount);
             PageIndex = std::clamp(PageIndex, 0, PageCount - 1);
-            SetText(Heading, Order.empty() ? (History.empty() ? L"Nothing yet. Trades are saved when they end, bazaar sales when you collect them, buys right away."
-                                                              : L"Nothing matches these filters.")
-                                           : L"Newest first. Click equipment to see it like in game. Right-click to copy or delete.", Hint, MainWidth);
+            SetText(Heading, !Total ? (History.empty() && !ShowOpen ? L"Nothing yet. Trades are saved when they end, bazaar sales when you collect them, buys right away."
+                                                                    : L"Nothing matches these filters.")
+                                    : OpenCount ? L"Open listings first, as of the last time you looked at them on the NosBazaar."
+                                                : L"Newest first. Click equipment to see it like in game. Right-click to copy or delete.", Hint, MainWidth);
             RowTargets.assign(CardCount, -1);
             for (int Slot = 0; Slot < CardCount; Slot++) {
                 const int At = PageIndex * CardCount + Slot;
-                const bool Used = At < static_cast<int>(Order.size());
+                const bool Used = At < Total;
                 Show(Cards[Slot].Box, Used);
                 if (!Used) continue;
-                RowTargets[Slot] = Order[At];
-                FillCard(Cards[Slot], History[Order[At]]);
+                if (At < OpenCount) {
+                    RowTargets[Slot] = OpenTarget(At);
+                    FillOpenCard(Cards[Slot], Listings[OpenShown[At]]);
+                    continue;
+                }
+                RowTargets[Slot] = Order[At - OpenCount];
+                FillCard(Cards[Slot], History[Order[At - OpenCount]]);
             }
             Pages.Update(PageIndex, PageCount);
         }
@@ -1327,7 +1399,12 @@ namespace Sales {
         }
 
         void ShowItem(const int Slot, const TickContext& Context) {
-            const Deal* D = Slot >= 0 && Slot < static_cast<int>(RowTargets.size()) ? DealAt(RowTargets[Slot]) : nullptr;
+            const int Target = Slot >= 0 && Slot < static_cast<int>(RowTargets.size()) ? RowTargets[Slot] : -1;
+            if (const Listing* L = OpenAt(Target); L && !L->Info.empty() && CanShowItems()) {
+                Host->InjectReceiveRawPacket(("e_info " + L->Info).c_str());
+                return;
+            }
+            const Deal* D = DealAt(Target);
             if (!D || !CanShowItems()) return;
             const std::string* Info = nullptr;
             if (D->Kind != Trade) Info = D->Info.empty() ? nullptr : &D->Info;
@@ -1363,6 +1440,11 @@ namespace Sales {
 
         void __cdecl OnView(void* Argument) {
             Go(Argument ? View::Stats : View::List);
+        }
+
+        void __cdecl OnShowOpen(void*) {
+            PageIndex = 0;
+            Dirty = true;
         }
 
         void __cdecl OnKind(void* Argument) {
@@ -1580,6 +1662,11 @@ namespace Sales {
             Line = AddLabel(Host, Page, SideX, Y, SideWidth);
             Y += 16;
         }
+        Y += 8;
+        ShowOpen = false;
+        OpenToggle = WidgetKit::CreateLabeledCheckbox(Host, SideX, Y, L"Show open listings", SideWidth - 19, &ShowOpen, &OnShowOpen, nullptr);
+        Attach(Page, OpenToggle);
+        Y += 20;
 
         const wchar_t* Placeholders[FilterCount] = {L"This character", L"Everything", L"All items", L"Anyone", L"Any result"};
         for (int i = FilterCount - 1; i >= 0; i--) {
@@ -1615,6 +1702,8 @@ namespace Sales {
         Grid.Forget();
         Pages.Forget();
         ListButton = StatsButton = {};
+        OpenToggle = nullptr;
+        OpenShown.clear();
         for (auto& Button : KindButtons) Button = {};
         for (auto& Picker : Pickers) Picker = nullptr;
     }
@@ -1645,7 +1734,13 @@ namespace Sales {
         std::vector<std::wstring> HintLines;
         uint32_t HintTitle = 0xFFFFFFFF;
         const Deal* Hovering = Card >= 0 ? DealAt(RowTargets[Card]) : nullptr;
-        if (Hovering && Over(Cards[Card].When, 110, 16, Context)) {
+        const Listing* HoveringOpen = Card >= 0 ? OpenAt(RowTargets[Card]) : nullptr;
+        if (HoveringOpen && Over(Cards[Card].When, 110, 16, Context)) {
+            HintLines = {HoveringOpen->ListedAt ? L"Listed " + WhenWithYear(HoveringOpen->ListedAt)
+                                                : L"The tracker didn't catch when this was listed"};
+        } else if (HoveringOpen && !HoveringOpen->ListedAt && Over(Cards[Card].Line3, static_cast<int16_t>(MainWidth - 222), 16, Context)) {
+            HintLines = {L"The tracker didn't catch when this was listed,", L"so its time on the bazaar and the tax stay unknown."};
+        } else if (Hovering && Over(Cards[Card].When, 110, 16, Context)) {
             HintLines = {WhenWithYear(Hovering->At)};
         } else if (Hovering && Hovering->Kind == Trade && Over(Cards[Card].Line2, static_cast<int16_t>(MainWidth - 56), 16, Context)) {
             HintLines = ItemLines(L"You gave:", Hovering->GoldOut, Hovering->BankOut, Hovering->Gave);
