@@ -378,12 +378,13 @@ namespace Sales {
                     L.Rare = Rare;
                     L.Upgrade = Upgrade;
                     L.Info = Info;
-                    for (auto R = Registered.begin(); R != Registered.end(); ++R) {
-                        if (R->Price != L.Price || R->Amount != L.Amount || (R->Vnum && R->Vnum != L.Vnum)) continue;
+                    auto Same = [&](const Registration& R) { return R.Price == L.Price && R.Amount == L.Amount; };
+                    auto R = std::find_if(Registered.begin(), Registered.end(), [&](const Registration& R) { return Same(R) && R.Vnum == L.Vnum; });
+                    if (R == Registered.end()) R = std::find_if(Registered.begin(), Registered.end(), Same);
+                    if (R != Registered.end()) {
                         L.Tax = R->Tax;
                         L.ListedAt = R->At;
                         Registered.erase(R);
-                        break;
                     }
                     Listings[Id] = L;
                     Changed = true;
