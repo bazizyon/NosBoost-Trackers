@@ -11,6 +11,7 @@
 #include <vector>
 
 namespace Records {
+    constexpr int16_t PageTop = 76;
     int64_t NowMs();
     std::filesystem::path DataDir();
     std::vector<std::string> Split(const std::string& Text, char By);

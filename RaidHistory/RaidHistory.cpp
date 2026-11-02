@@ -959,7 +959,7 @@ namespace RaidHistory {
 
         constexpr int TableRows = 15;
         constexpr int CardCount = 5;
-        constexpr int16_t Top = 44;
+        constexpr int16_t Top = 4;
         constexpr int16_t SideX = 12;
         constexpr int16_t SideWidth = 160;
         constexpr int16_t MainX = SideX + SideWidth + 14;

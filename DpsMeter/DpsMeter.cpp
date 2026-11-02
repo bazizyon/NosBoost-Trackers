@@ -258,12 +258,10 @@ namespace {
 
     constexpr uint16_t SettingsWidth = 760;
     constexpr int PageCount = 4;
-    constexpr int16_t PageTabsTop = 42;
-    constexpr int16_t PageShift = 36;
     constexpr int16_t HelpWidth = 22;
     TEWCustomPanelWidget* SettingsWindow = nullptr;
     TLBSWidget* Pages[PageCount]{};
-    WidgetKit::Tab PageTabs[PageCount]{};
+    WidgetKit::GameTab PageTabs[PageCount]{};
     uint16_t PageHeights[PageCount]{};
     int ActivePage = 0;
     TLBSWidget* DpsPage = nullptr;
@@ -1556,7 +1554,7 @@ namespace {
         }
         for (int i = 0; i < PageCount; i++) {
             Show(Pages[i], i == Index);
-            WidgetKit::SetTabActive(PageTabs[i], i == Index);
+            WidgetKit::SetGameTabOpen(PageTabs[i], i == Index);
         }
         if (SettingsWindow && PageHeights[Index]) SetPanelHeight(SettingsWindow, PageHeights[Index]);
         GameHint::Hide();
@@ -1576,20 +1574,18 @@ namespace {
         for (int i = 0; i < PageCount; i++) {
             Pages[i] = Widget::Create<TLBSWidget>(CachedHost);
             if (!Pages[i]) continue;
-            Place(Pages[i], 0, PageShift, SettingsWidth, 600);
+            Place(Pages[i], 0, Records::PageTop, SettingsWidth, 600);
             Attach(SettingsWindow, Pages[i]);
         }
         const wchar_t* PageNames[PageCount] = {L"DPS Meter", L"EXP", L"Raids", L"Sales"};
-        constexpr int16_t TabWidth = (SettingsWidth - 2 * Pad - (PageCount - 1) * 6) / PageCount;
         for (int i = 0; i < PageCount; i++) {
-            PageTabs[i] = WidgetKit::CreateTab(CachedHost, static_cast<int16_t>(Pad + i * (TabWidth + 6)), PageTabsTop, TabWidth,
-                                               PageNames[i], &OnPageTab, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
-            Attach(SettingsWindow, PageTabs[i].Button);
+            PageTabs[i] = WidgetKit::CreateGameTab(CachedHost, SettingsWindow, i, PageCount, PageNames[i], &OnPageTab,
+                                                   reinterpret_cast<void*>(static_cast<intptr_t>(i)), WidgetKit::GameTabEdge::Top);
         }
         DpsPage = Pages[0] ? Pages[0] : SettingsWindow;
 
         int16_t Right = 0;
-        int16_t Y = ContentTop + 4;
+        int16_t Y = 4;
         ShowMeterBox = CheckboxOf(AddSetting(Pad, Y, L"Show meter", &Config.ShowMeter, &OnShowMeterChanged, nullptr, Right));
         ShowMeterHelp = AddHelpLabel(DpsPage, static_cast<int16_t>(Right + 2), Y);
         Y += 24;
@@ -1639,10 +1635,10 @@ namespace {
         SplitMapHelp = AddHelpLabel(DpsPage, static_cast<int16_t>(Right + 2), Y);
         Y += 24;
 
-        PageHeights[0] = static_cast<uint16_t>(PageShift + Y + 6);
-        if (Pages[1]) PageHeights[1] = static_cast<uint16_t>(PageShift + ExpSession::BuildPage(Pages[1], SettingsWidth));
-        if (Pages[2]) PageHeights[2] = static_cast<uint16_t>(PageShift + RaidHistory::BuildPage(Pages[2], SettingsWidth));
-        if (Pages[3]) PageHeights[3] = static_cast<uint16_t>(PageShift + Sales::BuildPage(Pages[3], SettingsWidth));
+        PageHeights[0] = static_cast<uint16_t>(Records::PageTop + Y + 6);
+        if (Pages[1]) PageHeights[1] = static_cast<uint16_t>(Records::PageTop + ExpSession::BuildPage(Pages[1], SettingsWidth));
+        if (Pages[2]) PageHeights[2] = static_cast<uint16_t>(Records::PageTop + RaidHistory::BuildPage(Pages[2], SettingsWidth));
+        if (Pages[3]) PageHeights[3] = static_cast<uint16_t>(Records::PageTop + Sales::BuildPage(Pages[3], SettingsWidth));
         ShowPage(Config.Page);
         SyncSettingsChecks();
         SettingsPlaced = false;

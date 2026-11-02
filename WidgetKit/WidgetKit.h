@@ -118,6 +118,18 @@ namespace WidgetKit {
     TEWCustomPanelWidget* CreateGameWindow(const ModHost* Host, const WindowDesc& Desc);
     void CloseOnEscape(const ModHost* Host, TEWCustomPanelWidget* Window);
 
+    enum class GameTabEdge : uint8_t { Bottom, Top };
+    constexpr int16_t GameTabsBottom = 73;
+    struct GameTab {
+        TEWGraphicButtonWidget* Button = nullptr;
+        TEWLabel* Caption = nullptr;
+    };
+    GameTab CreateGameTab(const ModHost* Host, TEWCustomPanelWidget* Window, int Index, int Count, const wchar_t* Caption,
+                          ClickFn OnClick, void* Argument, GameTabEdge Edge = GameTabEdge::Bottom);
+    void PlaceGameTab(const TEWCustomPanelWidget* Window, const GameTab& Tab, int Index, int Count,
+                      GameTabEdge Edge = GameTabEdge::Bottom);
+    void SetGameTabOpen(const GameTab& Tab, bool Open);
+
     struct Tab {
         TEWGraphicButtonWidget* Button = nullptr;
         TEWLabel* Caption = nullptr;
