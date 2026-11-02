@@ -470,6 +470,11 @@ namespace {
         }
     }
     void ToggleSessionImpl(const TEWGraphicButtonWidget* toggleButton);
+    void SayDone(const ExpRecord& R);
+
+    void __cdecl OnSayChanged(void*) {
+        Light::SaveSayFlags();
+    }
 
     void ResetSessionImpl(const TEWGraphicButtonWidget* resetButton) {
         if (HasCurrent) {
@@ -477,6 +482,7 @@ namespace {
             if (Done.ActiveMs > 0 || Done.LevelGained != 0 || Done.HeroGained != 0) {
                 Records::AppendLine(HistoryFile(), ToJson(Done));
                 Sessions.push_back(Done);
+                SayDone(Done);
             }
             HasCurrent = false;
             std::error_code Error;
@@ -1076,6 +1082,15 @@ namespace {
 
     std::wstring PerHour(const double Gained, const int64_t Ms) {
         return Ms > 0 ? std::format(L"{:.2f}%", Rate(Gained, Ms) * 100) : L"-";
+    }
+
+    void SayDone(const ExpRecord& R) {
+        std::wstring Text = L"EXP session done: " + Records::Duration(R.ActiveMs);
+        if (R.LevelGained != 0) Text += L", level " + Levels(R.LevelGained) + L" (" + PerHour(R.LevelGained, R.ActiveMs) + L"/h)";
+        if (R.HeroGained != 0) Text += L", hero " + Levels(R.HeroGained) + L" (" + PerHour(R.HeroGained, R.ActiveMs) + L"/h)";
+        if (R.Kills > 0) Text += L", " + std::to_wstring(R.Kills) + L" kills";
+        if (R.Gold > 0) Text += L", " + Records::Compact(R.Gold) + L" gold";
+        Light::Say(Light::Line::Exp, Text);
     }
 
     std::wstring Thousands(const int64_t Value) {
@@ -1838,6 +1853,10 @@ namespace {
 }
 
 namespace ExpSession {
+    bool Running() {
+        return currentSessionState == RUNNING && HasCurrent;
+    }
+
     void Startup(const ModHost* Host) {
         CachedHost = Host;
         Sessions.clear();
@@ -2119,6 +2138,11 @@ namespace ExpSession {
         ListButton = AddButton(SideX, Y, 77, L"Sessions", &OnView, 0);
         StatsButton = AddButton(SideX + 83, Y, 77, L"By map", &OnView, 1);
         Side.insert(Side.end(), {ListButton.Button, StatsButton.Button});
+        if (TLBSWidget* SayBox = WidgetKit::CreateLabeledCheckbox(CachedHost, SideX, static_cast<int16_t>(Y + 30), L"Post sessions to chat",
+                                                                  SideWidth - 19, Light::SayFlag(Light::Line::Exp), &OnSayChanged, nullptr)) {
+            Attach(Page, SayBox);
+            Side.push_back(SayBox);
+        }
 
         WidgetKit::Dropdown::Desc Desc;
         Desc.X = SideX;

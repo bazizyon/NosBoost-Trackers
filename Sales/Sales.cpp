@@ -274,6 +274,8 @@ namespace Sales {
             return {};
         }
 
+        void SaySale(const Deal& D);
+
         void Record(Deal D) {
             D.At = NowMs();
             D.Self = SelfId;
@@ -281,6 +283,8 @@ namespace Sales {
             AppendLine(HistoryFile(), ToJson(D));
             History.push_back(std::move(D));
             Revision++;
+            Light::Recorded(Pins::Blue, "Sale recorded");
+            SaySale(History.back());
         }
 
         std::vector<std::string> Tokens(const std::string& Text) {
@@ -697,6 +701,24 @@ namespace Sales {
             if (Bank) Text += (Text.empty() ? L"" : L", ") + Thousands(Bank) + L" bank gold";
             for (const Stack& S : Items) Text += (Text.empty() ? L"" : L", ") + StackName(S);
             return Text.empty() ? L"nothing" : Text;
+        }
+
+        void SaySale(const Deal& D) {
+            const Stack Item{D.Vnum, D.Sold, D.Rare, D.Upgrade, D.Gear};
+            std::wstring Text;
+            if (D.Kind == Bazaar) {
+                Text = L"Sold " + StackName(Item) + L" on the NosBazaar for " + Thousands(Earned(D)) + L" gold";
+            } else if (D.Kind == Purchase) {
+                Text = L"Bought " + StackName(Item) + L" for " + Thousands(Paid(D)) + L" gold";
+            } else {
+                Text = L"Traded with " + PartnerName(D) + L": gave " + Side(D.GoldOut, D.BankOut, D.Gave) + L", got " +
+                       Side(D.GoldIn, D.BankIn, D.Got);
+            }
+            Light::Say(Light::Line::Sale, Text);
+        }
+
+        void __cdecl OnSayChanged(void*) {
+            Light::SaveSayFlags();
         }
 
         Color SideColor(const int64_t Coins, const int64_t Bank, const std::vector<Stack>& Items) {
@@ -1667,6 +1689,11 @@ namespace Sales {
         ShowOpen = false;
         OpenToggle = WidgetKit::CreateLabeledCheckbox(Host, SideX, Y, L"Show open listings", SideWidth - 19, &ShowOpen, &OnShowOpen, nullptr);
         Attach(Page, OpenToggle);
+        Y += 20;
+        if (TLBSWidget* SayBox = WidgetKit::CreateLabeledCheckbox(Host, SideX, Y, L"Post sales to chat", SideWidth - 19,
+                                                                  Light::SayFlag(Light::Line::Sale), &OnSayChanged, nullptr)) {
+            Attach(Page, SayBox);
+        }
         Y += 20;
 
         const wchar_t* Placeholders[FilterCount] = {L"This character", L"Everything", L"All items", L"Anyone", L"Any result"};

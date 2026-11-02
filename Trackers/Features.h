@@ -1,5 +1,7 @@
 #pragma once
 #include "ModContract.h"
+#include "ModPinsClient.h"
+#include <string>
 
 namespace DpsMeter {
     void Startup(const ModHost* Host);
@@ -8,7 +10,17 @@ namespace DpsMeter {
     void ToggleWindow();
 }
 
+namespace Light {
+    void Recorded(uint32_t Rgb, const char* Text);
+
+    enum class Line { Raid, Exp, Sale };
+    void Say(Line Kind, const std::wstring& Text);
+    bool* SayFlag(Line Kind);
+    void SaveSayFlags();
+}
+
 namespace ExpSession {
+    bool Running();
     void Startup(const ModHost* Host);
     void Shutdown();
     void Tick(TLBSWidget* Root, TickContext tickContext);

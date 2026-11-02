@@ -3,6 +3,7 @@
 #include <compressapi.h>
 
 #include "RaidHistory.h"
+#include "Features.h"
 #include "Records.h"
 #include "GameData.h"
 #include "GameHint.h"
@@ -689,6 +690,12 @@ namespace RaidHistory {
 
         int OpenRaid = -2;
 
+        void SayFinished(const Raid& R);
+
+        void __cdecl OnSayChanged(void*) {
+            Light::SaveSayFlags();
+        }
+
         void Finish(const int Result) {
             if (!HasActive) return;
             Active.End = NowMs();
@@ -697,6 +704,8 @@ namespace RaidHistory {
             LastListing.clear();
             AppendLine(HistoryFile(), ToJson(Active));
             History.push_back(Active);
+            Light::Recorded(Pins::Blue, "Raid recorded");
+            SayFinished(History.back());
             if (OpenRaid == -1) OpenRaid = static_cast<int>(History.size()) - 1;
             HasActive = false;
             Active = {};
@@ -857,6 +866,28 @@ namespace RaidHistory {
             std::wstring Name = GameData::RaidName(Key / 2);
             if (Name.empty()) Name = L"Raid " + std::to_wstring(Key / 2);
             return Key % 2 ? Name + L" (Hardcore)" : Name;
+        }
+
+        void SayFinished(const Raid& R) {
+            std::wstring Text = RaidName(RaidKey(R));
+            if (R.Result == Won) {
+                int64_t Best = 0;
+                for (size_t i = 0; i + 1 < History.size(); i++) {
+                    const Raid& Other = History[i];
+                    if (Other.Result == Won && RaidKey(Other) == RaidKey(R)) Best = Best ? std::min(Best, WinTime(Other)) : WinTime(Other);
+                }
+                Text += L" won in " + Duration(WinTime(R));
+                if (!Best || WinTime(R) < Best) Text += L" (new best)";
+                else Text += L" (best " + Duration(Best) + L")";
+            } else {
+                Text += L" failed after " + Duration(RaidTime(R));
+            }
+            if (const Member* Me = SelfIn(R); Me && Me->BossDamage > 0) {
+                int64_t Total = 0;
+                for (const Member& M : R.Members) Total += M.BossDamage;
+                Text += L", your boss damage " + Compact(Me->BossDamage) + L" (" + Percent(Me->BossDamage, Total) + L")";
+            }
+            Light::Say(Light::Line::Raid, Text);
         }
 
         const wchar_t* ClassName(const int Class) {
@@ -2089,6 +2120,11 @@ namespace RaidHistory {
         }
         WeeklyButton = AddButton(SideX, static_cast<int16_t>(Y + 2), SideWidth, L"Dailies & weeklies", &OnWeekly, 0);
         Side.push_back(WeeklyButton.Button);
+        if (TLBSWidget* SayBox = WidgetKit::CreateLabeledCheckbox(Host, SideX, static_cast<int16_t>(Y + 32), L"Post raids to chat", SideWidth - 19,
+                                                                  Light::SayFlag(Light::Line::Raid), &OnSayChanged, nullptr)) {
+            Attach(Page, SayBox);
+            Side.push_back(SayBox);
+        }
         WeeklyTabs[0] = AddButton(static_cast<int16_t>(SideX + 90), Top, 100, L"Weeklies", &OnWeeklyTab, Weeklies);
         WeeklyTabs[1] = AddButton(static_cast<int16_t>(SideX + 196), Top, 100, L"Dailies", &OnWeeklyTab, Dailies);
 
