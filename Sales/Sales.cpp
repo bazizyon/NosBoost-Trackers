@@ -392,10 +392,17 @@ namespace Sales {
                     }
                     Listings[Id] = L;
                     Changed = true;
-                } else if (Sold != Found->second.Sold) {
-                    if (Sold > Found->second.Sold) Found->second.LastSaleAt = Now;
-                    Found->second.Sold = Sold;
-                    Changed = true;
+                } else {
+                    if (Sold != Found->second.Sold) {
+                        if (Sold > Found->second.Sold) Found->second.LastSaleAt = Now;
+                        Found->second.Sold = Sold;
+                        Changed = true;
+                    }
+                    const int64_t Price = Num(F[6]);
+                    if (Price != Found->second.Price) {
+                        Found->second.Price = Price;
+                        Changed = true;
+                    }
                 }
             }
             if (Changed) {
