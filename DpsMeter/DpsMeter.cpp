@@ -1232,7 +1232,7 @@ namespace {
                     break;
                 }
             }
-        } else if (Window && Window->isVisible && CursorInGame(Cursor) && Records::OnTop(Window, Cursor.x, Cursor.y)) {
+        } else if (Window && Window->isVisible && CursorInGame(Cursor)) {
             for (int i = 0; i < Slots; i++) {
                 const TEWGuageWidget* Bar = Rows[i].Bar;
                 if (!Bar || !Bar->isVisible) continue;
@@ -1243,6 +1243,7 @@ namespace {
                     break;
                 }
             }
+            if (Hovered >= 0 && !Records::OnTop(Window, Cursor.x, Cursor.y)) Hovered = -1;
         }
         if (Hovered != HoveredRow) {
             HoveredRow = Hovered;
