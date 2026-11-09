@@ -82,7 +82,12 @@ namespace WidgetKit {
         SetOnClick(Self->Arrow, &OnToggle, Self);
         AddChild(Self->Root, Self->Arrow);
 
-        if (Desc.Filterable) {
+        if (Desc.Editable) {
+            Self->Settings.Filterable = false;
+            Self->Header->isVisible = false;
+            Self->Input = CreateEditBox(Host, 0, 0, Width, DropdownRowHeight);
+            if (Self->Input.Frame) AddChild(Self->Root, Self->Input.Frame);
+        } else if (Desc.Filterable) {
             Self->Filter = CreateEditBox(Host, 0, DropdownRowHeight, Width, DropdownFilterHeight);
             if (Self->Filter.Frame) {
                 Self->Filter.Frame->isVisible = false;
@@ -104,6 +109,19 @@ namespace WidgetKit {
             Self->Bindings.push_back(Binding);
         }
 
+        // the game's pure white pixel, tinted dark: added first so the arrows and the count draw over it
+        if ((Self->PageBack = Widget::Create<TEWControlWidget>(Host))) {
+            delete[] Self->PageBack->imageData.atlasFrames;
+            Self->PageBack->imageData.imageName = 1593835568;
+            Self->PageBack->imageData.imageWidth = 512;
+            Self->PageBack->imageData.imageHeight = 512;
+            Self->PageBack->imageData.frameCount = 1;
+            Self->PageBack->imageData.atlasFrames = new AtlasFrame[1]{{510, 1, 1, 1}};
+            Self->PageBack->color = Color(240, 22, 22, 22);
+            Self->PageBack->isInteractable = false;
+            Self->PageBack->isVisible = false;
+            AddChild(Self->Root, Self->PageBack);
+        }
         Self->PrevPage = CreateSpriteButton(Host, 1593835585, {{476, 71, 12, 19}, {476, 49, 12, 19}, {476, 71, 12, 19}});
         Self->NextPage = CreateSpriteButton(Host, 1593835585, {{495, 71, 12, 19}, {495, 49, 12, 19}, {495, 71, 12, 19}});
         Self->PageLabel = Widget::Create<TEWLabel>(Host);
@@ -158,7 +176,20 @@ namespace WidgetKit {
         LayOut();
     }
 
+    std::wstring Dropdown::Text() const {
+        return Input.Edit ? Input.Edit->GetText() : std::wstring{};
+    }
+
+    void Dropdown::SetText(const std::wstring& Text) {
+        if (Input.Edit && Input.Edit->GetText() != Text) Input.Edit->SetText(Text.c_str());
+    }
+
     void Dropdown::Tick(const TickContext& Context) {
+        if (Input.Edit) {
+            const bool Focused = Input.Edit->HasFocus();
+            if (Focused && !WasFocused && !Open) SetOpen(true);
+            WasFocused = Focused;
+        }
         if (!Open) return;
         if (Filter.Edit) {
             const std::wstring Text = Filter.Edit->GetText();
@@ -233,7 +264,9 @@ namespace WidgetKit {
         SetVisible(PrevPage, Paged && Scroll > 0);
         SetVisible(NextPage, Paged && Scroll + Settings.VisibleRows < Total);
         SetVisible(PageLabel, Paged);
+        SetVisible(PageBack, Paged);
         if (Paged) {
+            Place(PageBack, 0, Y, Width, static_cast<int16_t>(PagerHeight + 2));
             Place(PrevPage, 0, static_cast<int16_t>(Y + 1), PagerArrowWidth, PagerHeight);
             Place(NextPage, static_cast<int16_t>(Width - PagerArrowWidth), static_cast<int16_t>(Y + 1), PagerArrowWidth, PagerHeight);
             Place(PageLabel, PagerArrowWidth, static_cast<int16_t>(Y + 1), static_cast<int16_t>(Width - 2 * PagerArrowWidth), 30);
@@ -260,6 +293,7 @@ namespace WidgetKit {
         if (Match >= static_cast<int>(Self->Matches.size())) return;
         const int Index = Self->Matches[Match];
         Self->SetSelected(Index);
+        Self->SetText(Self->Items[Index]);
         Self->SetOpen(false);
         if (Self->Settings.OnPick) Self->Settings.OnPick(Self->Settings.Argument, Index);
     }

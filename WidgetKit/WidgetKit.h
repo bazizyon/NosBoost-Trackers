@@ -43,6 +43,7 @@ namespace WidgetKit {
             const wchar_t* Placeholder = L"";
             bool Filterable = true;
             bool ShowIcons = false;
+            bool Editable = false;
             PickFn OnPick = nullptr;
             void* Argument = nullptr;
         };
@@ -54,8 +55,11 @@ namespace WidgetKit {
         void SetSelected(int Index);
         int Selected() const { return SelectedIndex; }
         bool IsOpen() const { return Open; }
+        std::wstring Text() const;
+        void SetText(const std::wstring& Text);
         void SetOpen(bool NowOpen);
         void Tick(const TickContext& Context);
+        bool Contains(int32_t MouseX, int32_t MouseY) const { return IsCursorOverList(MouseX, MouseY); }
 
     private:
         struct RowBinding {
@@ -79,6 +83,8 @@ namespace WidgetKit {
         TEWButtonWidget* Header = nullptr;
         TEWGraphicButtonWidget* Arrow = nullptr;
         EditBox Filter{};
+        EditBox Input{};
+        bool WasFocused = false;
         TNTIconWidget* HeaderIcon = nullptr;
         std::vector<TEWButtonWidget*> Rows;
         std::vector<TNTIconWidget*> RowIcons;
@@ -86,6 +92,8 @@ namespace WidgetKit {
         TEWGraphicButtonWidget* PrevPage = nullptr;
         TEWGraphicButtonWidget* NextPage = nullptr;
         TEWLabel* PageLabel = nullptr;
+        // dark strip behind the arrows and "1-8 / 20", so text under the open list doesn't show through
+        TEWControlWidget* PageBack = nullptr;
 
         std::vector<std::wstring> Items;
         std::vector<int16_t> Icons;
@@ -94,6 +102,47 @@ namespace WidgetKit {
         int SelectedIndex = -1;
         int Scroll = 0;
         bool Open = false;
+    };
+
+    class Slider {
+    public:
+        using ChangeFn = void(__cdecl*)(void* Argument, int Value);
+
+        struct Desc {
+            int16_t X = 0;
+            int16_t Y = 0;
+            int16_t Width = 160;
+            int Min = 0;
+            int Max = 100;
+            int Step = 1;
+            int* Value = nullptr;
+            int16_t ValueWidth = 40;
+            const wchar_t* Suffix = nullptr;
+            ChangeFn OnChange = nullptr;
+            void* Argument = nullptr;
+        };
+
+        static Slider* Create(const ModHost* Host, const Desc& Desc);
+
+        TLBSWidget* Widget() const { return Root; }
+        int Value() const { return Shown; }
+        void SetValue(int Value);
+        void Tick(const TickContext& Context);
+
+    private:
+        void LayOut();
+        void Change(int Value);
+        int ValueAt(int32_t MouseX) const;
+
+        Desc Settings;
+        TLBSWidget* Root = nullptr;
+        TEWCustomPanelWidget* Track = nullptr;
+        TEWControlWidget* Knob = nullptr;
+        TEWGraphicButtonWidget* Hit = nullptr;
+        TEWLabel* ValueLabel = nullptr;
+        int Shown = 0;
+        bool Dragging = false;
+        bool WasDown = false;
     };
 
     TLBSWidget* CreateLabeledCheckbox(const ModHost* Host, int16_t X, int16_t Y, const wchar_t* Text,
