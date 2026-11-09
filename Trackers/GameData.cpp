@@ -259,8 +259,12 @@ namespace GameData {
         }
 
         uintptr_t Follow(const uintptr_t Address) {
-            const auto* At = reinterpret_cast<const uint8_t*>(Address);
-            return Address && Readable(At, 4) ? Dword(At) : 0;
+            if (Address < 0x10000) return 0;
+            __try {
+                return *reinterpret_cast<const uint32_t*>(Address);
+            } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+                return 0;
+            }
         }
     }
 
