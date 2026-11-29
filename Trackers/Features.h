@@ -17,6 +17,7 @@ namespace Light {
     void Say(Line Kind, const std::wstring& Text);
     bool* SayFlag(Line Kind);
     void SaveSayFlags();
+    std::string AccountIni();
 }
 
 namespace ExpSession {
@@ -36,6 +37,17 @@ namespace Sales {
     void Startup(const ModHost* Host);
     void Shutdown();
     void Tick(TLBSWidget* Root);
+    void OnRawPacket(const char* Packet, bool IsSend);
+
+    int16_t BuildPage(TLBSWidget* Page, int16_t Width);
+    void ForgetPage();
+    void TickPage(TLBSWidget* Root, const TickContext& Context);
+    void ResetView();
+}
+
+namespace Speakers {
+    void Startup(const ModHost* Host);
+    void Shutdown();
     void OnRawPacket(const char* Packet, bool IsSend);
 
     int16_t BuildPage(TLBSWidget* Page, int16_t Width);

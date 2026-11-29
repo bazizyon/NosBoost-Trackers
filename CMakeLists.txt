@@ -32,8 +32,10 @@ add_library(Trackers SHARED
         ExpSession/ExpSession.cpp
         RaidHistory/RaidHistory.cpp
         Sales/Sales.cpp
+        Speakers/Speakers.cpp
         WidgetKit/WidgetKit.cpp
         WidgetKit/Dropdown.cpp
+        WidgetKit/Slider.cpp
         ${imgui_SOURCE_DIR}/imgui.cpp
         ${imgui_SOURCE_DIR}/imgui_draw.cpp
         ${imgui_SOURCE_DIR}/imgui_tables.cpp

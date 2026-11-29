@@ -46,6 +46,7 @@ namespace {
         RaidHistory::OnRawPacket(Packet, IsSend);
         ExpSession::OnRawPacket(Packet, IsSend);
         Sales::OnRawPacket(Packet, IsSend);
+        Speakers::OnRawPacket(Packet, IsSend);
     }
 
     constexpr ULONGLONG BlinkMs = 500;
@@ -106,6 +107,10 @@ namespace Light {
         return &SayOn[static_cast<int>(Kind)];
     }
 
+    std::string AccountIni() {
+        return SayPath();
+    }
+
     void SaveSayFlags() {
         const std::string Path = SayPath();
         for (size_t i = 0; i < std::size(SayKeys); i++) WritePrivateProfileStringA("Chat", SayKeys[i], SayOn[i] ? "1" : "0", Path.c_str());
@@ -139,6 +144,7 @@ extern "C" {
         ExpSession::Startup(Host);
         RaidHistory::Startup(Host);
         Sales::Startup(Host);
+        Speakers::Startup(Host);
         Host->SetRawPacketObserver(&OnRawPacket);
         ActiveHost = Host;
     }
@@ -146,6 +152,7 @@ extern "C" {
     __declspec(dllexport) void ModShutdown() {
         if (ActiveHost) ActiveHost->SetRawPacketObserver(nullptr);
         ActiveHost = nullptr;
+        Speakers::Shutdown();
         Sales::Shutdown();
         RaidHistory::Shutdown();
         ExpSession::Shutdown();

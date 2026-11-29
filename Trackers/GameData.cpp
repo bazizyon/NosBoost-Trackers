@@ -4,6 +4,8 @@
 #include "GameData.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -451,6 +453,24 @@ namespace GameData {
         return Word(Found->second + RecordIcon);
     }
 
+    int ItemClasses(const int Vnum) {
+        static const std::unordered_map<int, int> Classes = [] {
+            std::unordered_map<int, int> Loaded;
+            std::istringstream Content(ReadItemDat());
+            std::string Line;
+            int Current = 0;
+            while (std::getline(Content, Line, '\r')) {
+                const auto Parts = Fields(Line);
+                if (Parts.size() < 3) continue;
+                if (Parts[1] == "VNUM") Current = std::atoi(Parts[2].c_str());
+                else if (Parts[1] == "TYPE" && Parts.size() > 3 && Current) Loaded[Current] = std::atoi(Parts[3].c_str());
+            }
+            return Loaded;
+        }();
+        const auto Found = Classes.find(Vnum);
+        return Found == Classes.end() ? 0 : Found->second;
+    }
+
     namespace {
         const std::map<std::pair<int, bool>, int16_t>& Seals() {
             static const std::map<std::pair<int, bool>, int16_t> Loaded = LoadSeals();
@@ -640,5 +660,313 @@ namespace GameData {
             }
         }
         return EncodePng(Width, Height, Rgba);
+    }
+
+    std::vector<uint8_t> Png(const int Width, const int Height, const std::vector<uint8_t>& Rgba) {
+        return EncodePng(Width, Height, Rgba);
+    }
+
+    namespace {
+        namespace Zip {
+        struct Bits {
+            const uint8_t* Data;
+            size_t Size;
+            size_t Pos = 0;
+            uint32_t Held = 0;
+            int Count = 0;
+
+            int Bit() {
+                if (!Count) {
+                    if (Pos >= Size) throw 0;
+                    Held = Data[Pos++];
+                    Count = 8;
+                }
+                const int Value = static_cast<int>(Held & 1);
+                Held >>= 1;
+                Count--;
+                return Value;
+            }
+
+            int Read(const int Number) {
+                int Value = 0;
+                for (int i = 0; i < Number; i++) Value |= Bit() << i;
+                return Value;
+            }
+        };
+
+        struct Huffman {
+            uint16_t Counts[16]{};
+            uint16_t Symbols[320]{};
+        };
+
+        void Build(Huffman& Table, const uint8_t* Lengths, const int Number) {
+            std::fill(std::begin(Table.Counts), std::end(Table.Counts), uint16_t{0});
+            for (int i = 0; i < Number; i++) Table.Counts[Lengths[i]]++;
+            Table.Counts[0] = 0;
+            uint16_t Offsets[16]{};
+            for (int i = 1; i < 15; i++) Offsets[i + 1] = static_cast<uint16_t>(Offsets[i] + Table.Counts[i]);
+            for (int i = 0; i < Number; i++) {
+                if (Lengths[i]) Table.Symbols[Offsets[Lengths[i]]++] = static_cast<uint16_t>(i);
+            }
+        }
+
+        int Decode(Bits& Input, const Huffman& Table) {
+            int Code = 0, First = 0, Index = 0;
+            for (int Length = 1; Length < 16; Length++) {
+                Code |= Input.Bit();
+                const int Count = Table.Counts[Length];
+                if (Code - Count < First) return Table.Symbols[Index + (Code - First)];
+                Index += Count;
+                First = (First + Count) << 1;
+                Code <<= 1;
+            }
+            throw 0;
+        }
+
+        constexpr uint16_t LengthBase[] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+                                           35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+        constexpr uint8_t LengthExtra[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+                                           3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+        constexpr uint16_t DistanceBase[] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+                                             257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+                                             8193, 12289, 16385, 24577};
+        constexpr uint8_t DistanceExtra[] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+                                             7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+
+        void Inflate(Bits& Input, const Huffman& Literals, const Huffman& Distances, std::vector<uint8_t>& Out) {
+            while (true) {
+                const int Symbol = Decode(Input, Literals);
+                if (Symbol < 256) {
+                    Out.push_back(static_cast<uint8_t>(Symbol));
+                    continue;
+                }
+                if (Symbol == 256) return;
+                const int Code = Symbol - 257;
+                if (Code >= 29) throw 0;
+                const int Length = LengthBase[Code] + Input.Read(LengthExtra[Code]);
+                const int DistanceCode = Decode(Input, Distances);
+                if (DistanceCode >= 30) throw 0;
+                const size_t Distance = DistanceBase[DistanceCode] + Input.Read(DistanceExtra[DistanceCode]);
+                if (Distance > Out.size()) throw 0;
+                for (int i = 0; i < Length; i++) Out.push_back(Out[Out.size() - Distance]);
+            }
+        }
+
+        bool Unzip(const uint8_t* Data, const size_t Size, std::vector<uint8_t>& Out) {
+            if (Size < 2) return false;
+            Bits Input{Data + 2, Size - 2};
+            try {
+                int Final = 0;
+                while (!Final) {
+                    Final = Input.Bit();
+                    const int Type = Input.Read(2);
+                    if (Type == 0) {
+                        Input.Count = 0;
+                        if (Input.Pos + 4 > Input.Size) return false;
+                        const size_t Length = Data[2 + Input.Pos] | Data[2 + Input.Pos + 1] << 8;
+                        Input.Pos += 4;
+                        if (Input.Pos + Length > Input.Size) return false;
+                        Out.insert(Out.end(), Data + 2 + Input.Pos, Data + 2 + Input.Pos + Length);
+                        Input.Pos += Length;
+                    } else if (Type == 1) {
+                        uint8_t Lengths[288 + 30];
+                        std::fill(Lengths, Lengths + 144, uint8_t{8});
+                        std::fill(Lengths + 144, Lengths + 256, uint8_t{9});
+                        std::fill(Lengths + 256, Lengths + 280, uint8_t{7});
+                        std::fill(Lengths + 280, Lengths + 288, uint8_t{8});
+                        std::fill(Lengths + 288, Lengths + 318, uint8_t{5});
+                        Huffman Literals, Distances;
+                        Build(Literals, Lengths, 288);
+                        Build(Distances, Lengths + 288, 30);
+                        Inflate(Input, Literals, Distances, Out);
+                    } else if (Type == 2) {
+                        const int LiteralCount = Input.Read(5) + 257;
+                        const int DistanceCount = Input.Read(5) + 1;
+                        const int CodeCount = Input.Read(4) + 4;
+                        constexpr uint8_t Order[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+                        uint8_t CodeLengths[19]{};
+                        for (int i = 0; i < CodeCount; i++) CodeLengths[Order[i]] = static_cast<uint8_t>(Input.Read(3));
+                        Huffman Codes;
+                        Build(Codes, CodeLengths, 19);
+                        uint8_t Lengths[288 + 32]{};
+                        int At = 0;
+                        while (At < LiteralCount + DistanceCount) {
+                            const int Symbol = Decode(Input, Codes);
+                            if (Symbol < 16) {
+                                Lengths[At++] = static_cast<uint8_t>(Symbol);
+                                continue;
+                            }
+                            uint8_t Value = 0;
+                            int Repeat;
+                            if (Symbol == 16) {
+                                if (At == 0) return false;
+                                Value = Lengths[At - 1];
+                                Repeat = 3 + Input.Read(2);
+                            } else if (Symbol == 17) {
+                                Repeat = 3 + Input.Read(3);
+                            } else {
+                                Repeat = 11 + Input.Read(7);
+                            }
+                            if (At + Repeat > LiteralCount + DistanceCount) return false;
+                            while (Repeat--) Lengths[At++] = Value;
+                        }
+                        Huffman Literals, Distances;
+                        Build(Literals, Lengths, LiteralCount);
+                        Build(Distances, Lengths + LiteralCount, DistanceCount);
+                        Inflate(Input, Literals, Distances, Out);
+                    } else {
+                        return false;
+                    }
+                }
+            } catch (int) {
+                return false;
+            }
+            return true;
+        }
+        }
+
+        struct CardInfo {
+            std::string NameKey;
+            int Icon = -1;
+        };
+        std::unordered_map<int, CardInfo> CardInfos;
+        std::map<std::string, std::string> CardTexts;
+        bool CardInfosLoaded = false;
+        std::unordered_map<int, std::optional<uint32_t>> CardColors;
+
+        void LoadCardInfos() {
+            if (CardInfosLoaded) return;
+            CardInfosLoaded = true;
+            int Vnum = -1;
+            for (const std::string& Line : SplitLines(ReadNosFile("NSgtdData.NOS", "Card.dat"))) {
+                const auto Parts = Fields(Line);
+                if (Parts.empty()) continue;
+                const size_t At = Parts[0].empty() ? 1 : 0;
+                if (Parts.size() <= At + 1) continue;
+                const std::string& Key = Parts[At];
+                if (Key == "VNUM") Vnum = std::atoi(Parts[At + 1].c_str());
+                else if (Key == "NAME" && Vnum >= 0) CardInfos[Vnum].NameKey = Parts[At + 1];
+                else if (Key == "EFFECT" && Vnum >= 0 && Parts.size() > At + 2) CardInfos[Vnum].Icon = std::atoi(Parts[At + 2].c_str());
+            }
+            const std::string Language = ClientLanguage();
+            if (!Language.empty()) CardTexts = ReadTexts(Language, "Card");
+        }
+
+        std::optional<uint32_t> IconMainColor(const int Icon) {
+            std::ifstream File(DataFolder() + "NSipData.NOS", std::ios::binary);
+            uint32_t Count = 0;
+            File.seekg(0x10);
+            File.read(reinterpret_cast<char*>(&Count), 4);
+            if (!File || Count > 100000) return std::nullopt;
+            File.seekg(0x15);
+            std::vector<uint32_t> Index(static_cast<size_t>(Count) * 2);
+            File.read(reinterpret_cast<char*>(Index.data()), static_cast<std::streamsize>(Index.size() * 4));
+            if (!File) return std::nullopt;
+            for (uint32_t i = 0; i < Count; i++) {
+                if (Index[i * 2] != static_cast<uint32_t>(Icon)) continue;
+                File.seekg(Index[i * 2 + 1]);
+                uint32_t Head[3]{};
+                uint8_t Packed = 0;
+                File.read(reinterpret_cast<char*>(Head), 12);
+                File.read(reinterpret_cast<char*>(&Packed), 1);
+                if (!File || Head[2] > 4 * 1024 * 1024) return std::nullopt;
+                std::vector<uint8_t> Stored(Head[2]);
+                File.read(reinterpret_cast<char*>(Stored.data()), static_cast<std::streamsize>(Stored.size()));
+                if (!File) return std::nullopt;
+                std::vector<uint8_t> Data;
+                if (!Packed) Data = std::move(Stored);
+                else if (!Zip::Unzip(Stored.data(), Stored.size(), Data)) return std::nullopt;
+                if (Data.size() < 13) return std::nullopt;
+                const uint8_t Format = Data[0];
+                const int Width = Data[1] | Data[2] << 8;
+                const int Height = Data[3] | Data[4] << 8;
+                const uint32_t Start = Data[9] | Data[10] << 8 | Data[11] << 16 | static_cast<uint32_t>(Data[12]) << 24;
+                const size_t Bytes = Format == 2 ? 4 : 2;
+                if (Format > 2 || Width <= 0 || Height <= 0 || Start + static_cast<size_t>(Width) * Height * Bytes > Data.size()) return std::nullopt;
+                std::vector<std::array<int, 3>> Buckets[12];
+                for (int P = 0; P < Width * Height; P++) {
+                    int R, G, B, A;
+                    if (Format == 2) {
+                        const uint8_t* In = &Data[Start + P * 4];
+                        B = In[0], G = In[1], R = In[2], A = In[3];
+                    } else {
+                        const int V = Data[Start + P * 2] | Data[Start + P * 2 + 1] << 8;
+                        A = (V >> 12 & 15) * 17, R = (V >> 8 & 15) * 17, G = (V >> 4 & 15) * 17, B = (V & 15) * 17;
+                    }
+                    const int Max = std::max({R, G, B}), Min = std::min({R, G, B});
+                    if (A < 200 || Max < 115 || Max - Min < 0.35 * Max) continue;
+                    float Hue;
+                    const float D = static_cast<float>(Max - Min);
+                    if (Max == R) Hue = std::fmod((G - B) / D, 6.0f);
+                    else if (Max == G) Hue = (B - R) / D + 2.0f;
+                    else Hue = (R - G) / D + 4.0f;
+                    if (Hue < 0) Hue += 6.0f;
+                    Buckets[static_cast<int>(Hue * 2) % 12].push_back({R, G, B});
+                }
+                int Top = 0;
+                for (int k = 1; k < 12; k++) {
+                    if (Buckets[k].size() > Buckets[Top].size()) Top = k;
+                }
+                if (Buckets[Top].empty()) return std::nullopt;
+                double Sum[3]{};
+                size_t Taken = 0;
+                for (const int k : {(Top + 11) % 12, Top, (Top + 1) % 12}) {
+                    for (const auto& C : Buckets[k]) {
+                        for (int c = 0; c < 3; c++) Sum[c] += C[c];
+                        Taken++;
+                    }
+                }
+                const auto Channel = [&](const int c) { return static_cast<uint32_t>(Sum[c] / static_cast<double>(Taken)) & 0xFF; };
+                return Channel(0) << 16 | Channel(1) << 8 | Channel(2);
+            }
+            return std::nullopt;
+        }
+    }
+
+    std::wstring MonsterName(int Vnum) {
+        static const auto Names = [] {
+            auto Language = ClientLanguage();
+            if (Language.empty()) Language = "uk";
+            const auto Texts = ReadTexts(Language, "monster");
+            std::map<int, std::wstring> Out;
+            int Id = 0;
+            for (const auto& Line : SplitLines(ReadNosFile("NSgtdData.NOS", "monster.dat"))) {
+                const auto Parts = Fields(Line);
+                if (Parts.size() <= 2) continue;
+                if (Parts[1] == "VNUM") Id = std::atoi(Parts[2].c_str());
+                if (Parts[1] != "NAME" || !Id) continue;
+                const auto Text = Texts.find(Parts[2]);
+                if (Text == Texts.end()) continue;
+                auto Name = Widen(Text->second.data(), Text->second.size());
+                std::replace(Name.begin(), Name.end(), L'^', L' ');
+                Out.emplace(Id, std::move(Name));
+            }
+            return Out;
+        }();
+        const auto Found = Names.find(Vnum);
+        return Found == Names.end() ? L"" : Found->second;
+    }
+
+    std::wstring CardName(const int CardId) {
+        LoadCardInfos();
+        const auto Found = CardInfos.find(CardId);
+        if (Found == CardInfos.end()) return {};
+        const auto Text = CardTexts.find(Found->second.NameKey);
+        return Text == CardTexts.end() ? std::wstring{} : Widen(Text->second.data(), Text->second.size());
+    }
+
+    int16_t CardIcon(const int CardId) {
+        LoadCardInfos();
+        const auto Found = CardInfos.find(CardId);
+        return Found == CardInfos.end() ? -1 : static_cast<int16_t>(Found->second.Icon);
+    }
+
+    std::optional<uint32_t> CardColor(const int CardId) {
+        if (const auto Known = CardColors.find(CardId); Known != CardColors.end()) return Known->second;
+        LoadCardInfos();
+        const auto Found = CardInfos.find(CardId);
+        const std::optional<uint32_t> Color = Found != CardInfos.end() && Found->second.Icon >= 0 ? IconMainColor(Found->second.Icon) : std::nullopt;
+        CardColors[CardId] = Color;
+        return Color;
     }
 }
