@@ -12,18 +12,23 @@
 #include "TEWLabel.h"
 #include "TEWGuageWidget.h"
 #include "TNTIconWidget.h"
+#include <optional>
 #include "TEWButtonWidget.h"
 #include "SuPacket.h"
 #include "CInfoPacket.h"
 #include "InPacket.h"
+#include "ChatClient.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <ctime>
+#include <cwctype>
 #include <deque>
 #include <fstream>
+#include <sstream>
 #include <unordered_map>
 #include <map>
 #include <set>
@@ -52,6 +57,7 @@ namespace RaidHistory {
             int Morph = -1;
             std::string Listing;
             std::string In;
+            std::string Tc;
             int64_t Damage = 0;
             int64_t BossDamage = 0;
             int Hits = 0;
@@ -102,6 +108,8 @@ namespace RaidHistory {
             int64_t MateBossDamage = 0;
             int64_t RewardBossLost = 0;
             int64_t BossTaken = 0;
+            int64_t RewardGold = 0;
+            int64_t RewardReputation = 0;
             std::vector<std::pair<int64_t, std::string>> Packets;
         };
 
@@ -111,6 +119,7 @@ namespace RaidHistory {
             int Gender = -1;
             int Sp = -1;
             std::string In;
+            std::string Tc;
         };
         std::unordered_map<long, Seen> Known;
 
@@ -149,6 +158,8 @@ namespace RaidHistory {
                 + ",\"rewardDamage\":" + std::to_string(R.RewardDamage) + ",\"rewardLow\":" + std::to_string(R.RewardLow)
                 + ",\"rewardMateDamage\":" + std::to_string(R.RewardMateDamage) + ",\"rewardPlayers\":" + std::to_string(R.RewardPlayers)
                 + ",\"mateBossDamage\":" + std::to_string(R.MateBossDamage) + ",\"rewardBossLost\":" + std::to_string(R.RewardBossLost)
+                + ",\"rewardGold\":" + std::to_string(R.RewardGold)
+                + ",\"rewardReputation\":" + std::to_string(R.RewardReputation)
                 + ",\"log\":";
             Escape(J, R.Log);
             J += ",\"maps\":[";
@@ -173,6 +184,8 @@ namespace RaidHistory {
                 Escape(J, M.Listing);
                 J += ",\"in\":";
                 Escape(J, M.In);
+                J += ",\"tc\":";
+                Escape(J, M.Tc);
                 J += ",\"damage\":" + std::to_string(M.Damage) + ",\"bossDamage\":" + std::to_string(M.BossDamage)
                     + ",\"hits\":" + std::to_string(M.Hits) + ",\"crits\":" + std::to_string(M.Crits)
                     + ",\"misses\":" + std::to_string(M.Misses) + ",\"deaths\":" + std::to_string(M.Deaths)
@@ -235,6 +248,8 @@ namespace RaidHistory {
             R.RewardPlayers = static_cast<int>(J.Int("rewardPlayers"));
             R.MateBossDamage = J.Int("mateBossDamage");
             R.RewardBossLost = J.Int("rewardBossLost");
+            R.RewardGold = J.Int("rewardGold");
+            R.RewardReputation = J.Int("rewardReputation");
             R.BossFirstHitAt = J.Int("bossFirstHitAt");
             if (const Json* Maps = J["maps"]) {
                 for (const Json& Map : Maps->Items) R.Maps.push_back(static_cast<int>(Map.N));
@@ -255,6 +270,7 @@ namespace RaidHistory {
                     Entry.Class = static_cast<int>(M.Int("class", -1));
                     Entry.Gender = static_cast<int>(M.Int("gender", -1));
                     Entry.In = M.Str("in");
+                    Entry.Tc = M.Str("tc");
                     Entry.Morph = static_cast<int>(M.Int("morph", -1));
                     Entry.Listing = M.Str("listing");
                     Entry.Damage = M.Int("damage");
@@ -397,9 +413,7 @@ namespace RaidHistory {
         }
 
         std::vector<std::string> LogLines(const std::string& Name) {
-            const auto Raw = LogDir() / Name;
-            std::error_code Error;
-            const std::string Text = std::filesystem::exists(Raw, Error) ? ReadAll(Raw) : Unpack(ReadAll(Packed(Raw)));
+            const std::string Text = ReadPacketLog(LogDir() / Name);
             std::vector<std::string> Lines;
             size_t From = 0;
             while (From < Text.size()) {
@@ -494,13 +508,22 @@ namespace RaidHistory {
             }
         }
 
-        constexpr int CurrentScan = 6;
+        constexpr int CurrentScan = 8;
         std::set<long> MyMates;
         bool RewardPending = false;
 
         constexpr int64_t SameBatchMs = 100;
         bool IsRewardMessage(const std::vector<std::string>& T, const long Self) {
             return T.size() >= 5 && T[0] == "sayi" && T[4] == "2734" && static_cast<long>(Num(T[2])) == Self;
+        }
+
+        constexpr const char* GoldMessage = "1519";
+        constexpr const char* ReputationMessage = "696";
+
+        bool ReadReward(const std::vector<std::string>& T, const long Self, const char* Message, int64_t& Value) {
+            if (T.size() < 7 || T[0] != "sayi" || T[4] != Message || static_cast<long>(Num(T[2])) != Self) return false;
+            Value = Num(T[6]);
+            return true;
         }
 
         bool ReadTriesLeft(const std::vector<std::string>& T, const long Self, int& Left) {
@@ -523,6 +546,7 @@ namespace RaidHistory {
             std::set<long> Mates;
             R.RewardAt = R.RewardDamage = R.RewardLow = R.RewardMateDamage = R.MateBossDamage = R.RewardBossLost = 0;
             R.RewardPlayers = 0;
+            R.RewardGold = R.RewardReputation = 0;
             for (const std::string& Line : LogLines(R.Log)) {
                 const auto Fields = Split(Line, '\t');
                 if (Fields.size() < 3 || Fields[1] != "<") continue;
@@ -554,6 +578,10 @@ namespace RaidHistory {
                     R.RewardPlayers = static_cast<int>(StatusIds.size());
                     R.RewardBossLost = BossTaken;
                     Pending = true;
+                } else if (int64_t Gold = 0; At >= 0 && ReadReward(T, R.Self, GoldMessage, Gold)) {
+                    R.RewardGold += Gold;
+                } else if (int64_t Reputation = 0; At >= 0 && ReadReward(T, R.Self, ReputationMessage, Reputation)) {
+                    R.RewardReputation += Reputation;
                 } else if (int Left = 0; R.Hardcore && At >= 0 && ReadTriesLeft(T, R.Self, Left)) {
                     R.TriesLeft = Left;
                 } else if (T[0] == "su" && T.size() >= 12 && R.BossId && Num(T[4]) == R.BossId && At >= 0) {
@@ -611,6 +639,7 @@ namespace RaidHistory {
             if (S.Gender >= 0) M.Gender = S.Gender;
             if (S.Sp > 0 && M.Morph <= 0) M.Morph = S.Sp;
             if (!S.In.empty()) M.In = S.In;
+            if (!S.Tc.empty()) M.Tc = S.Tc;
         }
 
         Member& MemberFor(const long Id) {
@@ -638,12 +667,12 @@ namespace RaidHistory {
 
         bool WorthLogging(const std::string& Text) {
             static const std::set<std::string> Skipped = {
-                "mv", "tp", "walk", "ptctl", "st", "ct", "ct_n", "eff_t", "eff_s", "eff_g", "cond",
+                "mv", "tp", "walk", "ptctl", "st", "ct", "ct_n", "eff_t", "cond",
                 "qslot", "mslot", "qset", "sc_p", "sc_n", "sr", "ms_c", "sp", "ncif",
             };
             const std::string Header = Text.substr(0, Text.find(' '));
             if (Header == "eff") return Text.starts_with("eff 1 ");
-            return !Skipped.contains(Header);
+            return Text.starts_with("st 3 ") || !Skipped.contains(Header);
         }
 
         void WriteLog(const Logged& P) {
@@ -911,7 +940,7 @@ namespace RaidHistory {
         }
 
 
-        enum class View { List, Stats, Raid, Player, Weekly };
+        enum class View { List, Stats, Raid, Player, Hits, Weekly, Filters };
         enum WeeklyKind { Weeklies, Dailies };
         int WeeklyTab = Weeklies;
         WidgetKit::Tab WeeklyButton;
@@ -958,12 +987,14 @@ namespace RaidHistory {
         enum StatsKind { ByRaid, BySp, ByPlayer };
 
         constexpr int TableRows = 15;
+        constexpr int MaxRows = 20;
+        int ShownRows = TableRows;
         constexpr int CardCount = 5;
         constexpr int16_t Top = 4;
         constexpr int16_t SideX = 12;
         constexpr int16_t SideWidth = 160;
         constexpr int16_t MainX = SideX + SideWidth + 14;
-        constexpr int16_t CardHeight = 66;
+        constexpr int16_t CardHeight = 76;
         constexpr int SummaryLines = 7;
 
         TLBSWidget* PageWidget = nullptr;
@@ -972,7 +1003,23 @@ namespace RaidHistory {
         int16_t LineWidth = 0;
         std::vector<TLBSWidget*> Side;
         TEWLabel* Heading = nullptr;
-        TEWLabel* Lines[3]{};
+        constexpr int LineSlots = 6;
+        constexpr int TextLines = 4;
+        TEWLabel* Lines[LineSlots]{};
+        constexpr int16_t LinesTop = Top + 32;
+        constexpr int16_t LineStep = 16;
+        constexpr int16_t GridTop = LinesTop + LineSlots * LineStep + 6;
+        constexpr int16_t RowStep = 17;
+        constexpr int16_t TableBottom = ListBottom;
+        static_assert(GridTop + (TableRows + 1) * RowStep <= TableBottom, "the table must fit above the pager");
+        static_assert(Top + 26 + CardCount * CardHeight <= TableBottom, "raid cards must fit above the pager");
+        constexpr int BigRows = 15;
+        int UsedLines = 0;
+        struct TextLine {
+            std::wstring Text;
+            Color Tint = Hint;
+        };
+        TextLine Texts[TextLines];
         TEWLabel* Summary[SummaryLines]{};
         Table Grid;
         Pager Pages;
@@ -986,6 +1033,26 @@ namespace RaidHistory {
         int MenuRaid = -2;
         bool ConfirmDelete = false;
         WidgetKit::Tab ListButton, StatsButton, BackButton;
+        WidgetKit::Tab HitsButton;
+        WidgetKit::Tab BossHitsButton;
+        WidgetKit::Tab PlayerBossButton;
+        bool BossHitsOnly = false;
+        int HitsRaid = -1;
+        long HitsMember = 0;
+
+        void SetBossOnly(const bool On) {
+            BossHitsOnly = On;
+            WidgetKit::SetTabActive(BossHitsButton, On);
+            WidgetKit::SetTabActive(PlayerBossButton, On);
+        }
+        std::vector<LoggedHit> PlayerHits;
+        std::vector<const LoggedHit*> VisibleHits;
+        constexpr int EffectRows = 18, EffectColumn = 190, EffectStep = 18, EffectWidth = 2 * EffectColumn + 16;
+        TLBSWidget* HitEffectPanel = nullptr;
+        TEWControlWidget* HitEffectBackground = nullptr;
+        TEWLabel* HitEffectNames[2][EffectRows]{};
+        TNTIconWidget* HitEffectIcons[2][EffectRows]{};
+        bool HitHistoryAvailable = false;
         WidgetKit::Tab KindButtons[3];
 
         struct Card {
@@ -1001,6 +1068,7 @@ namespace RaidHistory {
             TEWLabel* When = nullptr;
             TEWLabel* Line2 = nullptr;
             TEWLabel* Line3 = nullptr;
+            TEWLabel* Line4 = nullptr;
             TEWLabel* Top = nullptr;
         };
         Card Cards[CardCount];
@@ -1008,23 +1076,127 @@ namespace RaidHistory {
         constexpr int FilterCount = 5;
         enum FilterKind { CharacterFilter, RaidFilter, SpFilter, PlayerFilter, ResultFilter };
         constexpr int ThisCharacter = -2;
+        constexpr int AllHardcore = -3;
+        constexpr int AllRegular = -4;
         WidgetKit::Dropdown* Pickers[FilterCount]{};
         std::vector<int> PickerValues[FilterCount];
         int Filters[FilterCount] = {ThisCharacter, -1, -1, -1, -1};
+
+        enum ExtraKind {
+            DateExtra, RankExtra, ShareExtra, BossDamageExtra, DiedExtra, StayedExtra, TimeExtra, FightExtra, HeroExtra, GoldExtra,
+            LeftExtra, RewardExtra, ExtraCount
+        };
+        constexpr int FirstChoiceExtra = LeftExtra;
+        struct ExtraFilter {
+            const wchar_t* Name;
+            std::vector<const wchar_t*> Choices;
+        };
+        const ExtraFilter Extras[ExtraCount] = {
+            {L"Played in the last (time)", {L"Today", L"24h", L"3d", L"7d", L"30d"}},
+            {L"My rank on the boss, top", {L"1", L"3", L"5", L"10"}},
+            {L"My share of the boss's HP, at least %", {L"1", L"2", L"5", L"10", L"20"}},
+            {L"My boss damage, at least", {L"1,000,000", L"2,000,000", L"5,000,000", L"10,000,000"}},
+            {L"Someone died, at least (times)", {L"1", L"2", L"3", L"5"}},
+            {L"Players who stayed, at most", {L"10", L"12", L"14", L"18"}},
+            {L"Raid time, at most (minutes)", {L"5", L"8", L"10", L"15", L"20"}},
+            {L"Boss fight, at most (seconds)", {L"30", L"60", L"90", L"120", L"180"}},
+            {L"Team hero level, at least", {L"70", L"80", L"85", L"90", L"95"}},
+            {L"Reward gold, at least", {L"100,000", L"200,000", L"300,000", L"500,000"}},
+            {L"Someone left before the end", {L"Any", L"Yes", L"No"}},
+            {L"Raid reward (hardcore raids)", {L"Any", L"Unlocked", L"Not unlocked"}},
+        };
+        int64_t ExtraValues[ExtraCount]{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 0};
+        std::wstring ExtraTexts[ExtraCount];
+        WidgetKit::Dropdown* ExtraPickers[ExtraCount]{};
+        std::vector<TLBSWidget*> ExtraParts;
+        WidgetKit::Tab MoreButton, ClearExtrasButton;
+        int ShownExtraCount = -1;
+
+        bool ExtraOn(const int Which) {
+            return Which < FirstChoiceExtra ? ExtraValues[Which] >= 0 : ExtraValues[Which] > 0;
+        }
+
+        int64_t ParseAmount(const std::wstring& Text) {
+            int64_t Value = 0;
+            bool Digits = false;
+            for (const wchar_t C : Text) {
+                if (C >= L'0' && C <= L'9') {
+                    Value = Value * 10 + (C - L'0');
+                    Digits = true;
+                } else if (Digits && (C == L'k' || C == L'K')) {
+                    Value *= 1000;
+                } else if (Digits && (C == L'm' || C == L'M')) {
+                    Value *= 1'000'000;
+                }
+                if (Value > 1'000'000'000'000LL) break;
+            }
+            return Digits ? Value : -1;
+        }
+
+        int64_t ParseSpan(const std::wstring& Text) {
+            std::wstring Low;
+            for (const wchar_t C : Text) Low += static_cast<wchar_t>(std::towlower(C));
+            if (Low.find(L"today") != std::wstring::npos) return 0;
+            int64_t Minutes = 0, Number = 0;
+            bool Digits = false, Any = false;
+            for (size_t i = 0; i <= Low.size(); i++) {
+                const wchar_t C = i < Low.size() ? Low[i] : L' ';
+                if (C >= L'0' && C <= L'9') {
+                    Number = std::min<int64_t>(Number * 10 + (C - L'0'), 10'000'000);
+                    Digits = true;
+                    continue;
+                }
+                if (!Digits) continue;
+                int64_t Unit = 0;
+                if (C == L'w') Unit = 7 * 24 * 60;
+                else if (C == L'd') Unit = 24 * 60;
+                else if (C == L'h') Unit = 60;
+                else if (C == L'm') Unit = 1;
+                else if (C == L' ' || C == L',') {
+                    size_t j = i;
+                    while (j < Low.size() && Low[j] == L' ') j++;
+                    if (j < Low.size() && (Low[j] == L'w' || Low[j] == L'd' || Low[j] == L'h' || Low[j] == L'm')) continue;
+                    Unit = 60;
+                } else {
+                    Unit = 60;
+                }
+                Minutes += Number * Unit;
+                Number = 0;
+                Digits = false;
+                Any = true;
+            }
+            return Any && Minutes > 0 ? Minutes : -1;
+        }
+
+        int64_t SpanStart(const int64_t Minutes) {
+            const int64_t Now = static_cast<int64_t>(std::time(nullptr));
+            if (Minutes > 0) return (Now - Minutes * 60) * 1000;
+            std::tm Local{};
+            const std::time_t T = static_cast<std::time_t>(Now);
+            localtime_s(&Local, &T);
+            Local.tm_hour = Local.tm_min = Local.tm_sec = 0;
+            return static_cast<int64_t>(std::mktime(&Local)) * 1000;
+        }
+
+        int ExtrasOn() {
+            int On = 0;
+            for (int i = 0; i < ExtraCount; i++) On += ExtraOn(i);
+            return On;
+        }
         std::vector<std::wstring> RowNames;
-        TNTIconWidget* RowIcons[TableRows]{};
+        TNTIconWidget* RowIcons[MaxRows]{};
         constexpr int16_t IconSize = 16;
 
         void HideRowIcons() {
             for (TNTIconWidget* Icon : RowIcons) WidgetKit::SetItemIcon(Icon, -1);
         }
 
-        void SetRowIcon(const int Slot, const int Column, const int16_t IconId) {
-            TNTIconWidget* Icon = Slot >= 0 && Slot < TableRows ? RowIcons[Slot] : nullptr;
+        void SetRowIcon(const int Slot, const int Column, const int16_t IconId, const int16_t Size = IconSize) {
+            TNTIconWidget* Icon = Slot >= 0 && Slot < MaxRows ? RowIcons[Slot] : nullptr;
             if (!Icon) return;
             const int16_t X = Grid.ColumnX(Column);
-            const auto Y = static_cast<int16_t>(Grid.RowTop(Slot) + 1);
-            Icon->rect = {X, Y, static_cast<int16_t>(X + IconSize), static_cast<int16_t>(Y + IconSize)};
+            const auto Y = static_cast<int16_t>(Grid.RowTop(Slot) + std::max(1, (Grid.RowHeight() - Size) / 2));
+            Icon->rect = {X, Y, static_cast<int16_t>(X + Size), static_cast<int16_t>(Y + Size)};
             WidgetKit::SetItemIcon(Icon, IconId);
         }
         int CopiedRow = -1;
@@ -1044,10 +1216,15 @@ namespace RaidHistory {
             return std::any_of(R.Members.begin(), R.Members.end(), [&](const Member& M) { return M.Id == Id; });
         }
 
+        bool MatchesExtras(const Raid& R);
+
         bool Matches(const Raid& R, const int Upto = FilterCount) {
+            if (Upto >= FilterCount && !MatchesExtras(R)) return false;
             if (Filters[CharacterFilter] == ThisCharacter && SelfId && R.Self != SelfId) return false;
             if (Filters[CharacterFilter] >= 0 && R.Self != Filters[CharacterFilter]) return false;
             if (Upto > RaidFilter && Filters[RaidFilter] >= 0 && RaidKey(R) != Filters[RaidFilter]) return false;
+            if (Upto > RaidFilter && Filters[RaidFilter] == AllHardcore && !R.Hardcore) return false;
+            if (Upto > RaidFilter && Filters[RaidFilter] == AllRegular && R.Hardcore) return false;
             if (Upto > SpFilter && Filters[SpFilter] >= 0) {
                 const Member* Me = SelfIn(R);
                 if (!Me) return false;
@@ -1074,8 +1251,29 @@ namespace RaidHistory {
             return Found == PlayerNames.end() || Found->second.empty() ? L"#" + std::to_wstring(Id) : Found->second;
         }
 
+        std::wstring Thousands(const int64_t Value) {
+            std::wstring Digits = std::to_wstring(Value < 0 ? -Value : Value);
+            for (int At = static_cast<int>(Digits.size()) - 3; At > 0; At -= 3) Digits.insert(static_cast<size_t>(At), L",");
+            return (Value < 0 ? L"-" : L"") + Digits;
+        }
+
+        int TeamHeroLevel(const Raid& R) {
+            int Sum = 0, Count = 0;
+            for (const Member& M : R.Members) {
+                if (M.Level <= 0) continue;
+                Sum += M.HeroLevel;
+                Count++;
+            }
+            return Count ? (Sum + Count / 2) / Count : 0;
+        }
+
         std::wstring ResultName(const int Result) {
             return Result == Won ? L"Won" : Result == Failed ? L"Failed" : L"Running";
+        }
+
+        std::vector<int> ByName(std::vector<int> Values, std::wstring (*Name)(int)) {
+            std::stable_sort(Values.begin(), Values.end(), [&](const int A, const int B) { return lstrcmpiW(Name(A).c_str(), Name(B).c_str()) < 0; });
+            return Values;
         }
 
         void FillPicker(const int Which, const wchar_t* All, const std::vector<int>& Found, std::wstring (*Name)(int)) {
@@ -1109,7 +1307,10 @@ namespace RaidHistory {
                 std::vector<std::wstring> Items{L"This character", L"All characters"};
                 PickerValues[CharacterFilter] = {ThisCharacter, -1};
                 int Selected = Filters[CharacterFilter] == -1 ? 1 : 0;
-                for (const auto& [Id, Name] : Characters) {
+                std::vector<std::pair<int, std::wstring>> ByCharacterName(Characters.begin(), Characters.end());
+                std::stable_sort(ByCharacterName.begin(), ByCharacterName.end(),
+                                 [](const auto& A, const auto& B) { return lstrcmpiW(A.second.c_str(), B.second.c_str()) < 0; });
+                for (const auto& [Id, Name] : ByCharacterName) {
                     if (Id == Filters[CharacterFilter]) Selected = static_cast<int>(Items.size());
                     Items.push_back(Name);
                     PickerValues[CharacterFilter].push_back(Id);
@@ -1123,7 +1324,32 @@ namespace RaidHistory {
             for (const Raid& R : History) {
                 if (Matches(R, RaidFilter)) Types.insert(RaidKey(R));
             }
-            FillPicker(RaidFilter, L"All raids", {Types.begin(), Types.end()}, &RaidName);
+            const int WantedRaid = Filters[RaidFilter];
+            FillPicker(RaidFilter, L"All raids", ByName({Types.begin(), Types.end()}, &RaidName), &RaidName);
+            if (WantedRaid == AllHardcore || WantedRaid == AllRegular) Filters[RaidFilter] = WantedRaid;
+            if (WidgetKit::Dropdown* Picker = Pickers[RaidFilter]) {
+                bool Hardcore = false, Regular = false;
+                for (const int Key : Types) {
+                    if (Key >= UnknownRaid) continue;
+                    (Key % 2 ? Hardcore : Regular) = true;
+                }
+                if (Hardcore && Regular) {
+                    std::vector<std::wstring> Items{L"All raids", L"All hardcore raids", L"All regular raids"};
+                    std::vector<int>& Values = PickerValues[RaidFilter];
+                    Values.insert(Values.begin() + 1, {AllHardcore, AllRegular});
+                    int Selected = 0;
+                    for (size_t i = 1; i < Values.size(); i++) {
+                        if (i >= 3) Items.push_back(RaidName(Values[i]));
+                        if (Values[i] == Filters[RaidFilter]) Selected = static_cast<int>(i);
+                    }
+                    if (!Selected) Filters[RaidFilter] = -1;
+                    Picker->SetItems(std::move(Items));
+                    Picker->SetSelected(Selected);
+                } else if (Filters[RaidFilter] == AllHardcore || Filters[RaidFilter] == AllRegular) {
+                    Filters[RaidFilter] = -1;
+                    Picker->SetSelected(0);
+                }
+            }
 
             std::set<int> Morphs;
             for (const Raid& R : History) {
@@ -1134,7 +1360,7 @@ namespace RaidHistory {
                     if (IsSp(Morph)) Morphs.insert(Morph);
                 }
             }
-            FillPicker(SpFilter, L"All specialists", {Morphs.begin(), Morphs.end()}, &SpName);
+            FillPicker(SpFilter, L"All specialists", ByName({Morphs.begin(), Morphs.end()}, &SpName), &SpName);
 
             std::map<int, int> Together;
             for (const Raid& R : History) {
@@ -1159,11 +1385,297 @@ namespace RaidHistory {
             for (WidgetKit::Dropdown* Picker : Pickers) {
                 if (Picker && Picker->IsOpen()) return true;
             }
+            for (WidgetKit::Dropdown* Picker : ExtraPickers) {
+                if (Picker && Picker->IsOpen()) return true;
+            }
             return false;
         }
 
+        std::vector<std::wstring> Wrap(const std::wstring& Text, const int Width) {
+            std::vector<std::wstring> Out;
+            std::wstring Line;
+            size_t From = 0;
+            while (From < Text.size()) {
+                size_t To = Text.find(L' ', From);
+                if (To == std::wstring::npos) To = Text.size();
+                const std::wstring Word = Text.substr(From, To - From);
+                const std::wstring Joined = Line.empty() ? Word : Line + L" " + Word;
+                if (!Line.empty() && WidgetKit::MeasureText(1, Joined.c_str()) > Width) {
+                    Out.push_back(Line);
+                    Line = Word;
+                } else {
+                    Line = Joined;
+                }
+                From = To + 1;
+            }
+            if (!Line.empty()) Out.push_back(Line);
+            return Out;
+        }
+
+        void LayoutLines() {
+            int Slot = 0;
+            for (const TextLine& Line : Texts) {
+                const auto Parts = Wrap(Line.Text, LineWidth);
+                for (size_t i = 0; i < Parts.size() && Slot < LineSlots; i++) {
+                    std::wstring Part = Parts[i];
+                    if (Slot == LineSlots - 1) {
+                        for (size_t j = i + 1; j < Parts.size(); j++) Part += L" " + Parts[j];
+                        i = Parts.size();
+                    }
+                    SetText(Lines[Slot++], Part, Line.Tint, LineWidth);
+                }
+            }
+            UsedLines = Slot;
+            for (; Slot < LineSlots; Slot++) SetText(Lines[Slot], L"", Hint, LineWidth);
+        }
+
         void SetLine(const int Index, const std::wstring& Text, const Color& Tint = Hint) {
-            SetText(Lines[Index], Text, Tint, LineWidth);
+            Texts[Index] = {Text, Tint};
+            LayoutLines();
+        }
+
+        void Attach(TLBSWidget* Parent, TLBSWidget* Child);
+        struct LoadoutWidgets;
+        void HideLoadout(LoadoutWidgets& W);
+
+        static constexpr int16_t LoadoutWidth = PlayerLoadoutWidth;
+        static constexpr int16_t LoadoutInfoWidth = 146;
+        static constexpr int LoadoutLines = 14;
+        static constexpr int SlotCount = 17;
+        static constexpr uint32_t ProfileAtlas = 1593835577;
+
+        struct SlotSpot {
+            int16_t X, Y;
+            uint32_t Atlas;
+            int16_t FrameX, FrameY;
+            int InIndex;
+            const wchar_t* Name;
+        };
+        static constexpr SlotSpot Slots[SlotCount] = {
+            {0, 0, ProfileAtlas, 262, 340, 4, L"Mask"},           {51, 0, ProfileAtlas, 262, 291, 0, L"Hat"},
+            {102, 0, ProfileAtlas, 465, 4, 5, L"Fairy"},          {0, 45, ProfileAtlas, 262, 447, 2, L"Main weapon"},
+            {102, 45, ProfileAtlas, 311, 291, 3, L"Secondary weapon"}, {0, 90, ProfileAtlas, 465, 56, -1, L"Gloves"},
+            {51, 90, ProfileAtlas, 417, 4, 1, L"Armour"},         {102, 90, ProfileAtlas, 311, 447, -1, L"Boots"},
+            {0, 135, ProfileAtlas, 311, 340, -1, L"Ring"},        {51, 135, ProfileAtlas, 262, 392, -1, L"Necklace"},
+            {102, 135, ProfileAtlas, 311, 392, -1, L"Bracelet"},  {0, 180, 1593835776, 460, 336, 9, L"Wings"},
+            {51, 180, 1593835784, 432, 412, 10, L"Mini pet"},     {102, 180, ProfileAtlas, 417, 56, -1, L"Amulet"},
+            {0, 225, 1593835776, 460, 293, 8, L"Weapon skin"},    {51, 225, ProfileAtlas, 367, 220, 7, L"Costume hat"},
+            {102, 225, ProfileAtlas, 416, 220, 6, L"Costume"},
+        };
+        constexpr int ProfileEquipSlots[] = {9, 2, 10, 0, 5, 3, 1, 4, 7, 6, 8, 16, 17, 11, 15, 14, 13};
+        static constexpr int16_t SpX = 44, SpY = 38, SpSize = 55;
+
+        struct LoadoutWidgets {
+        TEWLabel* LoadoutText[LoadoutLines]{};
+        TEWControlWidget* SlotBacks[SlotCount + 2]{};
+        TNTIconWidget* SlotIcons[SlotCount + 1]{};
+        TEWGraphicButtonWidget* SlotHits[SlotCount + 1]{};
+        TEWControlWidget* LoadoutRule = nullptr;
+        std::string ShownLoadout = "-";
+
+        };
+        LoadoutWidgets RaidLoadout, ExpLoadout;
+
+        using Gear = LoggedGear;
+
+        struct Loadout {
+            Gear Items[11];
+            int Sp = -1;
+            int SpUpgrade = -1;
+            int Level = 0;
+            int HeroLevel = 0;
+            std::wstring Family;
+            int FamilyLevel = 0;
+            int Title = 0;
+            bool Profile = false;
+            int Element = -1;
+            int ElementRate = 0;
+            int64_t Reputation = -1;
+            std::wstring Bio;
+        };
+
+        static void SplitRareUpgrade(const std::string& Text, Gear& G) {
+            if (Text.empty() || Text[0] == '-') return;
+            const int Value = static_cast<int>(Num(Text));
+            G.Upgrade = Value / 10;
+            G.Rare = Value % 10;
+        }
+
+        Loadout ReadLoadout(const Member& M) {
+            Loadout L;
+            L.Level = M.Level;
+            L.HeroLevel = M.HeroLevel;
+            L.Sp = M.Morph;
+            const auto T = Split(M.In, ' ');
+            if (T.size() >= 41 && T[0] == "in" && T[1] == "1") {
+                const auto Parts = Split(T[13], '.');
+                for (size_t i = 0; i < Parts.size() && i < 11; i++) {
+                    const int Vnum = static_cast<int>(Num(Parts[i]));
+                    L.Items[i].Vnum = Vnum > 0 ? Vnum : -1;
+                }
+                if (const int Morph = static_cast<int>(Num(T[23])); Morph > 0) L.Sp = Morph;
+                SplitRareUpgrade(T[24], L.Items[2]);
+                SplitRareUpgrade(T[25], L.Items[1]);
+                if (T[27] != "-") L.Family = Wide(T[27]);
+                L.SpUpgrade = static_cast<int>(Num(T[30]));
+                L.Level = static_cast<int>(Num(T[33]));
+                L.FamilyLevel = static_cast<int>(Num(T[34]));
+                L.HeroLevel = static_cast<int>(Num(T[39]));
+                L.Title = static_cast<int>(Num(T[40]));
+            }
+            const auto P = Split(M.Tc, ' ');
+            if (P.size() >= 38 && P[0] == "tc_info") {
+                L.Profile = true;
+                L.Element = static_cast<int>(Num(P[3]));
+                L.ElementRate = static_cast<int>(Num(P[4]));
+                const int Slot[3] = {2, 3, 1};
+                for (int i = 0; i < 3; i++) {
+                    if (Num(P[11 + i * 3]) != 1) continue;
+                    L.Items[Slot[i]].Rare = static_cast<int>(Num(P[12 + i * 3]));
+                    L.Items[Slot[i]].Upgrade = static_cast<int>(Num(P[13 + i * 3]));
+                }
+                L.Reputation = Num(P[22]);
+                for (size_t i = 39; i < P.size(); i++) L.Bio += (i > 39 ? L" " : L"") + Wide(P[i]);
+            }
+            return L;
+        }
+
+        void BuildLoadout(TLBSWidget* Page, LoadoutWidgets& W, int Right, int Top, int Bottom) {
+            const auto X = static_cast<int16_t>(Right - LoadoutWidth + 10);
+            W.LoadoutRule = AddRect(Host, Page, static_cast<int16_t>(X - 6), Top, 1, static_cast<int16_t>(Bottom - Top), Color(255, 80, 80, 80));
+            for (int i = 0; i < LoadoutLines; i++) {
+                W.LoadoutText[i] = AddLabel(Host, Page, X, static_cast<int16_t>(Top + 2 + i * 16), LoadoutInfoWidth);
+            }
+            const auto GX = static_cast<int16_t>(X + LoadoutWidth - 10 - 144);
+            for (int i = 0; i < SlotCount; i++) {
+                const SlotSpot& S = Slots[i];
+                const auto SX = static_cast<int16_t>(GX + S.X), SY = static_cast<int16_t>(Top + S.Y);
+                W.SlotBacks[i] = AddSprite(Host, Page, SX, SY, 42, 42, S.Atlas, S.FrameX, S.FrameY);
+                W.SlotIcons[i] = WidgetKit::CreateItemIcon(Host, static_cast<int16_t>(SX + 3), static_cast<int16_t>(SY + 3), 36, -1);
+                Attach(Page, W.SlotIcons[i]);
+                W.SlotHits[i] = AddHitArea(Host, Page, SX, SY, 42, 42);
+            }
+            const auto SpLeft = static_cast<int16_t>(GX + SpX), SpTop = static_cast<int16_t>(Top + SpY);
+            W.SlotBacks[SlotCount] = AddSprite(Host, Page, SpLeft, SpTop, SpSize, SpSize, 1593835617, 308, 356);
+            W.SlotIcons[SlotCount] = WidgetKit::CreateItemIcon(Host, static_cast<int16_t>(SpLeft + 8), static_cast<int16_t>(SpTop + 8), 39, -1);
+            Attach(Page, W.SlotIcons[SlotCount]);
+            W.SlotBacks[SlotCount + 1] = AddSprite(Host, Page, SpLeft, SpTop, SpSize, SpSize, 1593835617, 366, 356);
+            W.SlotHits[SlotCount] = AddHitArea(Host, Page, SpLeft, SpTop, SpSize, SpSize);
+            HideLoadout(W);
+        }
+
+        void HideLoadout(LoadoutWidgets& W) {
+            if (W.ShownLoadout.empty()) return;
+            W.ShownLoadout.clear();
+            Show(W.LoadoutRule, false);
+            for (TEWLabel* Line : W.LoadoutText) Show(Line, false);
+            for (TEWControlWidget* Back : W.SlotBacks) Show(Back, false);
+            for (TNTIconWidget* Icon : W.SlotIcons) Show(Icon, false);
+            for (TEWGraphicButtonWidget* Hit : W.SlotHits) Show(Hit, false);
+        }
+
+        static std::wstring ElementName(const int Element) {
+            static const wchar_t* Names[] = {L"No element", L"Fire", L"Water", L"Light", L"Shadow"};
+            return Element >= 0 && Element <= 4 ? Names[Element] : L"Element " + std::to_wstring(Element);
+        }
+
+        void ShowLoadout(const Member& M, LoadoutWidgets& W, bool Self, const std::map<int, LoggedGear>* Equipped = nullptr) {
+            std::string Key = std::to_string(M.Id) + "|" + M.In + "|" + M.Tc;
+            if (Equipped) for (const auto& [Slot, Id] : *Equipped) Key += "|" + std::to_string(Slot) + ":" + std::to_string(Id.Vnum) + ":" + std::to_string(Id.Rare) + ":" + std::to_string(Id.Upgrade);
+            Key += "|" + std::to_string(M.Class) + "|" + std::to_string(M.Level) + "|" + std::to_string(M.HeroLevel) + "|" + std::to_string(M.Morph);
+            if (Key == W.ShownLoadout) return;
+            W.ShownLoadout = Key;
+            const Loadout L = ReadLoadout(M);
+            Show(W.LoadoutRule, true);
+            for (int i = 0; i <= SlotCount; i++) {
+                Show(W.SlotBacks[i], true);
+                Show(W.SlotHits[i], true);
+                int16_t Icon = -1;
+                if (i == SlotCount) {
+                    if (const GameData::SpCard* Card = GameData::FindSp(L.Sp)) Icon = Card->Icon;
+                } else if (Slots[i].InIndex >= 0 && L.Items[Slots[i].InIndex].Vnum > 0) {
+                    Icon = GameData::ItemIcon(L.Items[Slots[i].InIndex].Vnum);
+                }
+                if (Equipped && i < SlotCount) {
+                    const auto Found = Equipped->find(ProfileEquipSlots[i]);
+                    if (Found != Equipped->end()) Icon = GameData::ItemIcon(Found->second.Vnum);
+                }
+                WidgetKit::SetItemIcon(W.SlotIcons[i], Icon);
+                Show(W.SlotIcons[i], Icon >= 0);
+            }
+            Show(W.SlotBacks[SlotCount + 1], true);
+
+            std::vector<std::pair<std::wstring, Color>> Text;
+
+            Text.push_back({MemberName(M), Self ? Picked : Gold});
+            std::wstring Level = std::wstring(ClassName(M.Class)) + L", level " + (L.Level ? std::to_wstring(L.Level) : L"-");
+            if (L.HeroLevel > 0) Level += L" (+" + std::to_wstring(L.HeroLevel) + L")";
+            Text.push_back({Level, Plain});
+            if (L.Sp > 0) Text.push_back({SpName(L.Sp) + (L.SpUpgrade > 0 ? L" +" + std::to_wstring(L.SpUpgrade) : L""), Plain});
+            if (!L.Family.empty()) {
+                Text.push_back({L.Family + (L.FamilyLevel > 0 ? L" (lv " + std::to_wstring(L.FamilyLevel) + L")" : L""), Plain});
+            }
+            if (L.Title > 0) {
+                const std::wstring Title = GameData::ItemName(L.Title);
+                if (!Title.empty()) Text.push_back({L"Title: " + Title, Plain});
+            }
+            if (L.Profile) {
+                Text.push_back({L"", Plain});
+                Text.push_back({L"From their profile:", Hint});
+                if (L.Element >= 0) Text.push_back({ElementName(L.Element) + L" " + std::to_wstring(L.ElementRate) + L"%", Plain});
+                if (L.Reputation >= 0) Text.push_back({L"Reputation " + Thousands(L.Reputation), Plain});
+                if (!L.Bio.empty()) Text.push_back({L"\"" + L.Bio + L"\"", Hint});
+            } else if (!M.In.empty()) {
+                Text.push_back({L"", Plain});
+                Text.push_back({L"Open their profile in a raid", Hint});
+                Text.push_back({L"for element, reputation and", Hint});
+                Text.push_back({L"the secondary weapon's rare.", Hint});
+            } else if (Self && !Equipped) {
+                Text.push_back({L"", Plain});
+                Text.push_back({L"The game sends your own gear", Hint});
+                Text.push_back({L"another way; it isn't kept yet.", Hint});
+            } else if (!Equipped) {
+                Text.push_back({L"", Plain});
+                Text.push_back({L"No gear: they never came", Hint});
+                Text.push_back({L"into view during the raid.", Hint});
+            }
+            Text.push_back({L"", Plain});
+            Text.push_back({L"Hover an item for its rare and +.", Hint});
+            for (int i = 0; i < LoadoutLines; i++) {
+                const bool Used = i < static_cast<int>(Text.size());
+                Show(W.LoadoutText[i], Used);
+                if (Used) SetText(W.LoadoutText[i], Text[i].first, Text[i].second, LoadoutInfoWidth);
+            }
+        }
+
+        std::vector<std::wstring> LoadoutHint(const Member& M, const LoadoutWidgets& W, uint32_t& TitleColor,
+                                              const std::map<int, LoggedGear>* Equipped = nullptr) {
+            for (int i = 0; i <= SlotCount; i++) {
+                if (!Hovered(W.SlotHits[i])) continue;
+                const Loadout L = ReadLoadout(M);
+                if (i == SlotCount) {
+                    if (L.Sp <= 0) return {L"Specialist", L"None"};
+                    return {SpName(L.Sp) + (L.SpUpgrade > 0 ? L" +" + std::to_wstring(L.SpUpgrade) : L""), L"Specialist card"};
+                }
+                const SlotSpot& S = Slots[i];
+                const Gear* Item = S.InIndex >= 0 ? &L.Items[S.InIndex] : nullptr;
+                if (Equipped) {
+                    const auto Found = Equipped->find(ProfileEquipSlots[i]);
+                    if (Found != Equipped->end()) Item = &Found->second;
+                }
+                if (!Item) return {S.Name, L"Gear not recorded for this slot"};
+                const Gear& G = *Item;
+                if (G.Vnum <= 0) return {S.Name, L"Nothing worn"};
+                std::wstring Name = GameData::ItemName(G.Vnum);
+                if (Name.empty()) Name = L"Item #" + std::to_wstring(G.Vnum);
+                if (G.Upgrade < 0) return {Name, S.Name};
+                const std::wstring Word = Records::RarityWord(G.Rare);
+                const Color C = Records::RarityColor(G.Rare);
+                TitleColor = 0xFF000000u | (static_cast<uint32_t>(C.red) << 16) | (static_cast<uint32_t>(C.green) << 8) | C.blue;
+                return {(Word.empty() ? L"" : Word + L" ") + Name + (G.Upgrade ? L" +" + std::to_wstring(G.Upgrade) : L""),
+                        S.Name + std::wstring(L": rare ") + std::to_wstring(G.Rare) + L", +" + std::to_wstring(G.Upgrade)};
+            }
+            return {};
         }
 
         void ShowCards(const bool Visible) {
@@ -1171,7 +1683,7 @@ namespace RaidHistory {
         }
 
         void ShowControls() {
-            const bool Browsing = Current == View::List || Current == View::Stats;
+            const bool Browsing = Current == View::List || Current == View::Stats || Current == View::Filters;
             WidgetKit::SetTabActive(ListButton, Current == View::List);
             WidgetKit::SetTabActive(StatsButton, Current == View::Stats);
             for (int i = 0; i < 3; i++) {
@@ -1179,6 +1691,10 @@ namespace RaidHistory {
                 WidgetKit::SetTabActive(KindButtons[i], Kind == i);
             }
             Show(BackButton.Button, !Browsing);
+            Show(HitsButton.Button, Current == View::Player);
+            Show(BossHitsButton.Button, Current == View::Hits);
+            Show(PlayerBossButton.Button, Current == View::Player);
+            Show(HitEffectPanel, false);
             for (int i = 0; i < 2; i++) {
                 Show(WeeklyTabs[i].Button, Current == View::Weekly);
                 WidgetKit::SetTabActive(WeeklyTabs[i], WeeklyTab == i);
@@ -1198,12 +1714,20 @@ namespace RaidHistory {
                 const int16_t W = static_cast<int16_t>(BackButton.Button->rect.right - BackButton.Button->rect.left);
                 BackButton.Button->rect = {X, BackButton.Button->rect.top, static_cast<int16_t>(X + W), BackButton.Button->rect.bottom};
             }
-            Grid.Place(X, LineWidth);
-            Pages.Center(static_cast<int16_t>(X + LineWidth / 2));
-            Show(Heading, Current == View::List);
-            for (TEWLabel* Line : Lines) Show(Line, Current != View::List);
+            const bool Loadout = Current == View::Player;
+            const auto GridWidth = static_cast<int16_t>(Loadout ? LineWidth - LoadoutWidth : LineWidth);
+            Grid.Place(X, GridWidth);
+            Pages.Center(static_cast<int16_t>(X + GridWidth / 2));
+            if (!Loadout) HideLoadout(RaidLoadout);
+            Show(Heading, Current == View::List || Current == View::Filters);
+            for (TEWLabel* Line : Lines) Show(Line, Current != View::List && Current != View::Filters);
             ShowCards(Current == View::List);
-            if (Current == View::List) Grid.SetColumns({});
+            for (TLBSWidget* Part : ExtraParts) Show(Part, Current == View::Filters);
+            for (WidgetKit::Dropdown* Picker : ExtraPickers) {
+                if (Picker && Current != View::Filters) Picker->SetOpen(false);
+            }
+            WidgetKit::SetTabActive(MoreButton, Current == View::Filters);
+            if (Current == View::List || Current == View::Filters) Grid.SetColumns({});
         }
 
         void Go(const View Next) {
@@ -1219,14 +1743,14 @@ namespace RaidHistory {
 
         template <typename RowFn>
         void FillRows(const int Count, RowFn&& Row) {
-            const int PageCount = PageCountFor(Count, TableRows);
+            const int PageCount = PageCountFor(Count, ShownRows);
             PageIndex = std::clamp(PageIndex, 0, PageCount - 1);
             Grid.ClearRows();
-            for (int Slot = 0; Slot < TableRows; Slot++) {
-                const int At = PageIndex * TableRows + Slot;
+            for (int Slot = 0; Slot < ShownRows; Slot++) {
+                const int At = PageIndex * ShownRows + Slot;
                 if (At < Count) Row(Slot, At);
             }
-            Pages.Update(PageIndex, PageCount);
+            Pages.Update(PageIndex, PageCount, ShownRows, Count);
         }
 
         int64_t BossTotal(const Raid& R) {
@@ -1265,6 +1789,45 @@ namespace RaidHistory {
             for (int i = 0; i < SummaryLines; i++) SetText(Summary[i], Texts[i], i ? Hint : Gold, SideWidth);
         }
 
+        bool MatchesExtras(const Raid& R) {
+            const Member* Me = SelfIn(R);
+            const auto On = [](const int Which) { return ExtraOn(Which); };
+            const auto Value = [](const int Which) { return ExtraValues[Which]; };
+            if (On(DateExtra) && R.Start < SpanStart(Value(DateExtra))) return false;
+            if (On(RankExtra)) {
+                if (!Me || Me->BossDamage <= 0) return false;
+                int Rank = 1;
+                for (const Member& M : R.Members) Rank += M.BossDamage > Me->BossDamage;
+                if (Rank > Value(RankExtra)) return false;
+            }
+            if (On(ShareExtra) && (!Me || R.BossMaxHp <= 0 || Me->BossDamage * 100 < Value(ShareExtra) * R.BossMaxHp)) return false;
+            if (On(BossDamageExtra) && (!Me || Me->BossDamage < Value(BossDamageExtra))) return false;
+            const auto InScope = [&](const Member& M) {
+                return Filters[PlayerFilter] >= 0 ? M.Id == Filters[PlayerFilter] : M.Id != R.Self;
+            };
+            if (On(DiedExtra)) {
+                bool Found = false;
+                for (const Member& M : R.Members) Found = Found || (InScope(M) && M.Deaths >= Value(DiedExtra));
+                if (!Found) return false;
+            }
+            if (On(StayedExtra)) {
+                int Stayed = 0;
+                for (const Member& M : R.Members) Stayed += !LeftEarly(R, M);
+                if (Stayed > Value(StayedExtra)) return false;
+            }
+            if (On(TimeExtra) && RaidTime(R) > Value(TimeExtra) * 60'000) return false;
+            if (On(FightExtra) && (!BossTime(R) || BossTime(R) > Value(FightExtra) * 1000)) return false;
+            if (On(HeroExtra) && TeamHeroLevel(R) < Value(HeroExtra)) return false;
+            if (On(GoldExtra) && R.RewardGold < Value(GoldExtra)) return false;
+            if (On(LeftExtra)) {
+                bool Left = false;
+                for (const Member& M : R.Members) Left = Left || (InScope(M) && LeftEarly(R, M));
+                if (Left != (Value(LeftExtra) == 1)) return false;
+            }
+            if (On(RewardExtra) && (!R.Hardcore || (R.RewardAt > 0) != (Value(RewardExtra) == 1))) return false;
+            return true;
+        }
+
         void FillCard(Card& C, const Raid& R) {
             const Member* Me = SelfIn(R);
             const Color& Tint = R.Result == Won ? Good : R.Result == Failed ? Bad : Gold;
@@ -1292,9 +1855,28 @@ namespace RaidHistory {
             }
             SetText(C.Line2, Line2, Plain, TextWidth);
 
-            SetText(C.Line3, BossTime(R) ? L"Boss fight " + Duration(BossTime(R)) : L"", Hint, TextWidth - 230);
+            int Stayed = 0, DiedTwice = 0;
+            for (const Member& M : R.Members) {
+                Stayed += !LeftEarly(R, M);
+                DiedTwice += M.Deaths >= 2;
+            }
+            std::wstring Line3 = BossTime(R) ? L"Fight " + Duration(BossTime(R)) + L" \u00B7 " : L"";
+            Line3 += std::to_wstring(Stayed) + L"/" + std::to_wstring(R.Members.size()) + L" stayed";
+            if (DiedTwice) Line3 += L" \u00B7 " + std::to_wstring(DiedTwice) + L" died 2+";
+            SetText(C.Line3, Line3, Hint, TextWidth - 230);
             SetText(C.Top, !ByBoss.empty() && TopBoss > 0 ? L"Top: " + MemberName(*ByBoss.front()) + L" (" + Compact(TopBoss) + L" DMG)" : L"",
                     !ByBoss.empty() && ByBoss.front() == Me ? Gold : Hint, 226);
+
+            std::vector<std::wstring> Extra;
+            if (R.MaxLives > 0) Extra.push_back(L"Lives " + std::to_wstring(std::max(0, R.LivesLeft)) + L"/" + std::to_wstring(R.MaxLives));
+            if (R.RewardAt) Extra.push_back(L"Reward unlocked at " + Duration(R.RewardAt));
+            if (R.RewardGold || R.RewardReputation) {
+                Extra.push_back(L"Got " + Compact(R.RewardGold) + L" gold, " + Compact(R.RewardReputation) + L" reputation");
+            }
+            if (Me && Me->Gold) Extra.push_back(L"Picked up " + Compact(Me->Gold) + L" gold");
+            std::wstring Line4;
+            for (const std::wstring& Part : Extra) Line4 += (Line4.empty() ? L"" : L" \u00B7 ") + Part;
+            SetText(C.Line4, Line4.empty() ? L"No reward recorded" : Line4, Hint, TextWidth);
 
             if (C.Bar) {
                 C.Bar->fillPercent = Me && TopBoss > 0 ? std::clamp(static_cast<float>(Me->BossDamage) / static_cast<float>(TopBoss), 0.0f, 1.0f) : 0.0f;
@@ -1321,7 +1903,7 @@ namespace RaidHistory {
                 RowTargets[Slot] = Order[At];
                 FillCard(Cards[Slot], *RaidAt(Order[At]));
             }
-            Pages.Update(PageIndex, PageCount);
+            Pages.Update(PageIndex, PageCount, CardCount, static_cast<int>(Order.size()));
         }
 
         struct Tally {
@@ -1333,6 +1915,9 @@ namespace RaidHistory {
             int64_t Hits = 0;
             int64_t Crits = 0;
             int64_t LastSeen = 0;
+            double ShareSum = 0;
+            int ShareRuns = 0;
+            int64_t RewardGold = 0;
             std::wstring Name;
 
             void Add(const Raid& R, const Member* M) {
@@ -1346,10 +1931,46 @@ namespace RaidHistory {
                     Damage += M->BossDamage;
                     Hits += M->Hits;
                     Crits += M->Crits;
+                    if (M->Id == R.Self) RewardGold += R.RewardGold;
                 }
                 LastSeen = std::max(LastSeen, R.Start);
             }
         };
+
+        static std::wstring SharePercent(const double Value) {
+            wchar_t Text[16];
+            swprintf_s(Text, L"%.1f%%", Value);
+            return Text;
+        }
+
+        static std::wstring Lower(std::wstring Text) {
+            for (wchar_t& C : Text) C = static_cast<wchar_t>(towlower(C));
+            return Text;
+        }
+
+        std::optional<double> SortKey(const Tally& T, const int Which, const int Column) {
+            const double Runs = std::max(1, T.Runs);
+            switch (Column) {
+                case 1: return T.Runs;
+                case 2: return T.Wins;
+                case 3: return T.Wins / Runs;
+                default: break;
+            }
+            if (Which == ByRaid) {
+                if (Column == 4) return T.Best ? std::optional<double>(static_cast<double>(T.Best)) : std::nullopt;
+                if (Column == 5) return T.Wins ? std::optional<double>(static_cast<double>(T.WonTime) / T.Wins) : std::nullopt;
+                if (Column == 7) return T.RewardGold ? std::optional<double>(static_cast<double>(T.RewardGold)) : std::nullopt;
+                return static_cast<double>(T.Damage) / Runs;
+            }
+            if (Which == BySp) {
+                if (Column == 4) return T.Wins ? std::optional<double>(static_cast<double>(T.WonTime) / T.Wins) : std::nullopt;
+                if (Column == 5) return static_cast<double>(T.Damage) / Runs;
+                return T.Hits ? std::optional<double>(static_cast<double>(T.Crits) / static_cast<double>(T.Hits)) : std::nullopt;
+            }
+            if (Column == 4) return static_cast<double>(T.Damage) / Runs;
+            if (Column == 5) return T.ShareRuns ? std::optional<double>(T.ShareSum / T.ShareRuns) : std::nullopt;
+            return static_cast<double>(T.LastSeen);
+        }
 
         void RefreshStats() {
             const auto Order = Filtered(false);
@@ -1364,37 +1985,77 @@ namespace RaidHistory {
                         if (M.Id == R.Self) continue;
                         Tally& T = Groups[static_cast<int>(M.Id)];
                         T.Add(R, &M);
+                        if (const int64_t Total = BossTotal(R); Total > 0) {
+                            T.ShareSum += 100.0 * static_cast<double>(M.BossDamage) / static_cast<double>(Total);
+                            T.ShareRuns++;
+                        }
                         if (!M.Name.empty()) T.Name = Wide(M.Name);
                     }
                 }
             }
             std::vector<std::pair<int, Tally>> Sorted(Groups.begin(), Groups.end());
+            for (auto& [Key, T] : Sorted) {
+                if (Kind == ByRaid) T.Name = RaidName(Key);
+                else if (Kind == BySp) T.Name = SpName(Key);
+                else if (T.Name.empty()) T.Name = L"#" + std::to_wstring(Key);
+            }
             std::stable_sort(Sorted.begin(), Sorted.end(), [](const auto& A, const auto& B) { return A.second.Runs > B.second.Runs; });
 
-            if (Kind == ByRaid) {
-                Grid.SetColumns({{L"Raid", 150}, {L"Runs", 40, 2}, {L"Won", 40, 2}, {L"Win %", 44, 2}, {L"Best", 50, 2},
-                                 {L"Average", 56, 2}, {L"Your avg boss damage", 0, 2}});
-                SetLine(2, L"Times are for won raids. Click a raid to list its runs.");
-            } else if (Kind == BySp) {
-                Grid.SetColumns({{L"Your specialist", 150}, {L"Runs", 40, 2}, {L"Won", 40, 2}, {L"Win %", 44, 2}, {L"Average", 56, 2},
-                                 {L"Avg boss damage", 90, 2}, {L"Crit %", 0, 2}});
-                SetLine(2, L"Grouped by the specialist you ended the raid in. Click one to list its runs.");
-            } else {
-                Grid.SetColumns({{L"Player", 130}, {L"Raids", 44, 2}, {L"Won", 44, 2}, {L"Win %", 44, 2}, {L"Their avg boss damage", 130, 2},
-                                 {L"Last raid", 0, 2}});
-                SetLine(2, L"The players you raided with, most raids first. Click one to list your raids together.");
-            }
             SetLine(0, std::to_wstring(Order.size()) + L" finished raids match the filters.", Gold);
-            SetLine(1, L"");
+            int64_t HardGold = 0, HardRep = 0;
+            int HardRuns = 0, HardPaid = 0;
+            for (const int Index : Order) {
+                const Raid& R = History[Index];
+                if (!R.Hardcore) continue;
+                HardRuns++;
+                HardGold += R.RewardGold;
+                HardRep += R.RewardReputation;
+                if (R.RewardGold > 0) HardPaid++;
+            }
+            if (HardRuns) {
+                SetLine(1, L"Hardcore rewards: " + Thousands(HardGold) + L" gold and " + Thousands(HardRep) + L" reputation from "
+                    + std::to_wstring(HardPaid) + L" of " + std::to_wstring(HardRuns) + L" hardcore raids, "
+                    + Thousands(HardPaid ? HardGold / HardPaid : 0) + L" gold each on average.", Gold);
+            } else {
+                SetLine(1, L"");
+            }
+            SetLine(2, L"");
+            SetLine(3, L"");
+            const auto StatsTop = static_cast<int16_t>(LinesTop + UsedLines * LineStep);
+            const auto Step = static_cast<int16_t>(Kind == ByPlayer ? RowStep : (TableBottom - StatsTop - RowStep) / BigRows);
+            const auto BigIcon = static_cast<int16_t>(std::min(32, Step - 2));
+            Grid.SetRows(StatsTop, Step);
+            ShownRows = std::clamp((TableBottom - StatsTop - RowStep) / Step, 1, MaxRows);
+            Grid.SetShownRows(ShownRows);
 
-            RowTargets.assign(TableRows, -2);
+            constexpr auto Up = Records::SortFirst::Up;
+            if (Kind == ByRaid) {
+                Grid.SetColumns({{L"Raid", 190, 1, static_cast<int16_t>(BigIcon + 6)}, {L"Runs", 40, 2}, {L"Won", 40, 2}, {L"Win %", 44, 2},
+                                 {L"Best", 50, 2, 0, Up}, {L"Average", 56, 2, 0, Up}, {L"Avg boss dmg", 84, 2}, {L"Reward gold", 0, 2}}, 1);
+            } else if (Kind == BySp) {
+                Grid.SetColumns({{L"Your specialist", 190, 1, static_cast<int16_t>(BigIcon + 6)}, {L"Runs", 40, 2}, {L"Won", 40, 2}, {L"Win %", 44, 2},
+                                 {L"Average", 56, 2, 0, Up}, {L"Avg boss dmg", 90, 2}, {L"Crit %", 0, 2}}, 1);
+            } else {
+                Grid.SetColumns({{L"Player", 130}, {L"Raids", 44, 2}, {L"Won", 44, 2}, {L"Win %", 44, 2}, {L"Avg boss dmg", 84, 2},
+                                 {L"Avg boss %", 70, 2}, {L"Last raid", 0, 2}}, 1);
+            }
+            Records::SortRows(Sorted, Grid, [&](const auto& E, const int Column) {
+                if (Column == 0) return Records::SortKey::Of(E.second.Name);
+                const auto Value = SortKey(E.second, Kind, Column);
+                return Value ? Records::SortKey::Of(*Value) : Records::SortKey::Missing();
+            });
+
+            RowTargets.assign(MaxRows, -2);
             FillRows(static_cast<int>(Sorted.size()), [&](const int Slot, const int At) {
                 const auto& [Key, T] = Sorted[At];
                 RowTargets[Slot] = Key;
-                const std::wstring Name = Kind == ByRaid ? RaidName(Key)
-                                        : Kind == BySp   ? SpName(Key)
-                                        : T.Name.empty() ? L"#" + std::to_wstring(Key) : T.Name;
-                Grid.Set(Slot, 0, Name);
+                Grid.Set(Slot, 0, T.Name);
+                if (Kind == ByRaid && Key < UnknownRaid) {
+                    SetRowIcon(Slot, 0, GameData::RaidIcon(Key / 2, Key % 2 != 0), BigIcon);
+                } else if (Kind == BySp) {
+                    const GameData::SpCard* Card = GameData::FindSp(Key);
+                    SetRowIcon(Slot, 0, Card ? Card->Icon : static_cast<int16_t>(-1), BigIcon);
+                }
                 Grid.Set(Slot, 1, std::to_wstring(T.Runs));
                 Grid.Set(Slot, 2, std::to_wstring(T.Wins));
                 Grid.Set(Slot, 3, Percent(T.Wins, T.Runs), T.Wins * 2 >= T.Runs ? Good : Bad);
@@ -1402,13 +2063,15 @@ namespace RaidHistory {
                     Grid.Set(Slot, 4, T.Best ? Duration(T.Best) : L"-");
                     Grid.Set(Slot, 5, T.Wins ? Duration(T.WonTime / T.Wins) : L"-");
                     Grid.Set(Slot, 6, Compact(T.Damage / T.Runs));
+                    Grid.Set(Slot, 7, T.RewardGold ? Thousands(T.RewardGold) : L"-", Gold);
                 } else if (Kind == BySp) {
                     Grid.Set(Slot, 4, T.Wins ? Duration(T.WonTime / T.Wins) : L"-");
                     Grid.Set(Slot, 5, Compact(T.Damage / T.Runs));
                     Grid.Set(Slot, 6, Percent(T.Crits, T.Hits));
                 } else {
                     Grid.Set(Slot, 4, Compact(T.Damage / T.Runs));
-                    Grid.Set(Slot, 5, When(T.LastSeen));
+                    Grid.Set(Slot, 5, T.ShareRuns ? SharePercent(T.ShareSum / T.ShareRuns) : L"-");
+                    Grid.Set(Slot, 6, When(T.LastSeen));
                 }
             });
         }
@@ -1451,14 +2114,20 @@ namespace RaidHistory {
             if (R->MaxLives > 0) Top += L", lives " + std::to_wstring(std::max(0, R->LivesLeft)) + L"/" + std::to_wstring(R->MaxLives);
             SetLine(0, Top, R->Result == Won ? Good : R->Result == Failed ? Bad : Gold);
             std::wstring Boss = L"No boss seen.";
+            std::wstring Reward;
             if (R->BossVnum) {
                 Boss = L"Boss #" + std::to_wstring(R->BossVnum) + L", " + Compact(R->BossMaxHp) + L" HP";
                 if (R->BossFirstHitAt) Boss += L", first hit at " + Duration(R->BossFirstHitAt);
                 if (R->RewardAt) {
-                    Boss += L", reward unlocked at " + Compact(R->RewardLow) + L" - " + Compact(R->RewardDamage) + L" boss damage";
-                    if (R->RewardMateDamage) Boss += L" (+" + Compact(R->RewardMateDamage) + L" partner)";
-                    Boss += L" at " + Duration(R->RewardAt);
-                    if (R->BossMaxHp) Boss += L", boss " + std::to_wstring(R->RewardBossLost * 100 / R->BossMaxHp) + L"% down";
+                    Reward = L"Reward unlocked at " + Compact(R->RewardLow) + L" - " + Compact(R->RewardDamage) + L" boss damage";
+                    if (R->RewardMateDamage) Reward += L" (+" + Compact(R->RewardMateDamage) + L" partner)";
+                    Reward += L" at " + Duration(R->RewardAt);
+                    if (R->BossMaxHp) Reward += L", boss " + std::to_wstring(R->RewardBossLost * 100 / R->BossMaxHp) + L"% down";
+                    Reward += L". ";
+                }
+                if (R->RewardGold || R->RewardReputation) {
+                    Reward += L"Got " + Thousands(R->RewardGold) + L" gold and " + Thousands(R->RewardReputation) + L" reputation, team hero level +"
+                              + std::to_wstring(TeamHeroLevel(*R)) + L" on average.";
                 }
                 if (R->BossKilledAt) Boss += L", down at " + Duration(R->BossKilledAt);
                 if (BossTime(*R)) Boss += L", fight " + Duration(BossTime(*R));
@@ -1468,7 +2137,8 @@ namespace RaidHistory {
                 for (size_t i = 0; i < R->Maps.size(); i++) Boss += (i ? L", " : L"") + MapLabel(R->Maps[i]);
             }
             SetLine(1, Boss);
-            SetLine(2, LockLine(*R));
+            SetLine(2, Reward.empty() ? L"Reward not unlocked." : Reward);
+            SetLine(3, LockLine(*R));
 
             std::vector<const Member*> Sorted;
             for (const Member& M : R->Members) Sorted.push_back(&M);
@@ -1476,8 +2146,24 @@ namespace RaidHistory {
                 return A->BossDamage != B->BossDamage ? A->BossDamage > B->BossDamage : A->Damage > B->Damage;
             });
             const int64_t Total = BossTotal(*R);
-            RowTargets.assign(TableRows, -2);
-            RowNames.assign(TableRows, L"");
+            Records::SortRows(Sorted, Grid, [&](const Member* M, const int Column) {
+                const auto Rate = [&](const int Part) { return M->Hits ? Records::SortKey::Of(static_cast<double>(Part) / M->Hits) : Records::SortKey::Missing(); };
+                switch (Column) {
+                    case 0: return Records::SortKey::Of(MemberName(*M));
+                    case 1: return M->Level ? Records::SortKey::Of(M->Level * 1000.0 + M->HeroLevel) : Records::SortKey::Missing();
+                    case 2: return Records::SortKey::Of(ClassName(M->Class));
+                    case 3: return Records::SortKey::Of(SpName(M->Morph));
+                    case 4: return Records::SortKey::Of(static_cast<double>(M->BossDamage));
+                    case 5: return Total > 0 ? Records::SortKey::Of(static_cast<double>(M->BossDamage) / static_cast<double>(Total)) : Records::SortKey::Missing();
+                    case 6: return Records::SortKey::Of(static_cast<double>(M->Damage));
+                    case 7: return M->Gold || !M->Picked.empty() ? Records::SortKey::Of(static_cast<double>(M->Gold)) : Records::SortKey::Missing();
+                    case 8: return Rate(M->Crits);
+                    case 9: return Rate(M->Misses);
+                    default: return Records::SortKey::Of(static_cast<double>(M->Deaths));
+                }
+            });
+            RowTargets.assign(MaxRows, -2);
+            RowNames.assign(MaxRows, L"");
             FillRows(static_cast<int>(Sorted.size()), [&](const int Slot, const int At) {
                 const Member& M = *Sorted[At];
                 RowTargets[Slot] = static_cast<int>(M.Id);
@@ -1520,29 +2206,46 @@ namespace RaidHistory {
                 if (R.Self == Character) Runs.push_back(&R);
             }
             if (HasActive && Active.Self == Character) Runs.push_back(&Active);
-            RowTargets.assign(TableRows, -2);
+            RowTargets.assign(MaxRows, -2);
 
             if (WeeklyTab == Weeklies) {
                 SetLine(1, L"Hardcore raids, " + std::to_wstring(HardcoreTries) + L" tries a week. The game sends the count after each run.");
                 SetLine(2, L"Until the game sends a count this week, a raid shows all its tries.");
+                SetLine(3, L"");
                 Grid.SetColumns({{L"Hardcore raid", 280, 1, IconSize + 4}, {L"Tries left", 90, 2}, {L"Runs this week", 120, 2}, {L"Last run", 0, 2}});
-                const auto& Raids = GameData::HardcoreRaids();
-                FillRows(static_cast<int>(Raids.size()), [&](const int Slot, const int At) {
-                    const int Id = Raids[At];
+                struct Weekly {
+                    int Id = 0;
                     int Count = 0;
                     int Left = -1;
-                    int64_t Last = 0, LeftAt = 0;
+                    int64_t Last = 0;
+                };
+                std::vector<Weekly> Rows;
+                for (const int Id : GameData::HardcoreRaids()) {
+                    Weekly W{Id};
+                    int64_t LeftAt = 0;
                     for (const Raid* R : Runs) {
                         if (R->RaidId != Id || !R->Hardcore) continue;
-                        Last = std::max(Last, R->Start);
+                        W.Last = std::max(W.Last, R->Start);
                         if (R->Start < Week) continue;
-                        Count++;
+                        W.Count++;
                         if (R->TriesLeft >= 0 && R->Start >= LeftAt) {
-                            Left = R->TriesLeft;
+                            W.Left = R->TriesLeft;
                             LeftAt = R->Start;
                         }
                     }
-                    if (Left < 0) Left = HardcoreTries;
+                    if (W.Left < 0) W.Left = HardcoreTries;
+                    Rows.push_back(W);
+                }
+                Records::SortRows(Rows, Grid, [&](const Weekly& W, const int Column) {
+                    switch (Column) {
+                        case 0: return Records::SortKey::Of(RaidName(W.Id * 2 + 1));
+                        case 1: return Records::SortKey::Of(static_cast<double>(W.Left));
+                        case 2: return Records::SortKey::Of(static_cast<double>(W.Count));
+                        default: return W.Last ? Records::SortKey::Of(static_cast<double>(W.Last)) : Records::SortKey::Missing();
+                    }
+                });
+                FillRows(static_cast<int>(Rows.size()), [&](const int Slot, const int At) {
+                    const auto& [Id, Count, Left, Last] = Rows[At];
                     const std::wstring LeftText = std::to_wstring(Left) + L" / " + std::to_wstring(HardcoreTries);
                     Grid.Set(Slot, 0, RaidName(Id * 2 + 1), Count ? Plain : Hint);
                     SetRowIcon(Slot, 0, GameData::RaidIcon(Id, true));
@@ -1553,14 +2256,28 @@ namespace RaidHistory {
             } else {
                 SetLine(1, L"Daily raid quests from the game data. Done means you won that raid enough times since the daily reset.");
                 SetLine(2, L"Counted from your wins, assuming you take the quest each day.");
+                SetLine(3, L"");
                 Grid.SetColumns({{L"Daily quest", 300}, {L"Raid", 240, 1, IconSize + 4}, {L"Today", 0, 2}});
                 const auto& Quests = GameData::DailyRaidQuests();
-                FillRows(static_cast<int>(Quests.size()), [&](const int Slot, const int At) {
-                    const GameData::RaidQuest& Q = Quests[At];
+                const auto WinsToday = [&](const GameData::RaidQuest& Q) {
                     int Wins = 0;
                     for (const Raid* R : Runs) {
                         if (R->RaidId == Q.RaidId && R->Result == Won && R->Start >= Today) Wins++;
                     }
+                    return Wins;
+                };
+                std::vector<const GameData::RaidQuest*> Order;
+                for (const auto& Q : Quests) Order.push_back(&Q);
+                Records::SortRows(Order, Grid, [&](const GameData::RaidQuest* Q, const int Column) {
+                    switch (Column) {
+                        case 0: return Records::SortKey::Of(Q->Name);
+                        case 1: return Records::SortKey::Of(RaidName(Q->RaidId * 2));
+                        default: return Records::SortKey::Of(Q->Count > 0 ? std::min(1.0, static_cast<double>(WinsToday(*Q)) / Q->Count) : 0.0);
+                    }
+                });
+                FillRows(static_cast<int>(Order.size()), [&](const int Slot, const int At) {
+                    const GameData::RaidQuest& Q = *Order[At];
+                    const int Wins = WinsToday(Q);
                     const bool Done = Wins >= Q.Count;
                     Grid.Set(Slot, 0, Q.Name, Done ? Hint : Plain);
                     Grid.Set(Slot, 1, RaidName(Q.RaidId * 2), Done ? Hint : Plain);
@@ -1568,6 +2285,7 @@ namespace RaidHistory {
                     Grid.Set(Slot, 2, Done ? L"Done" : std::to_wstring(Wins) + L" / " + std::to_wstring(Q.Count), Done ? Good : Plain);
                 });
                 if (Quests.empty()) SetLine(2, L"The daily quests could not be read from the game data.", Bad);
+                SetLine(3, L"");
             }
         }
 
@@ -1583,8 +2301,8 @@ namespace RaidHistory {
                 Go(R ? View::Raid : View::List);
                 return;
             }
-            Grid.SetColumns({{L"Skill", 200, 1, IconSize + 4}, {L"Damage", 80, 2}, {L"Share", 54, 2}, {L"Hits", 54, 2}, {L"Avg hit", 70, 2},
-                             {L"Crits", 54, 2}, {L"Crit %", 54, 2}, {L"Miss", 0, 2}});
+            Grid.SetColumns({{L"Skill", 170, 1, IconSize + 4}, {L"Damage", 64, 2}, {L"Share", 44, 2}, {L"Hits", 40, 2}, {L"Avg hit", 56, 2},
+                             {L"Crit %", 44, 2}, {L"Miss", 0, 2}}, 1);
             std::wstring Top = MemberName(*M) + L", " + ClassName(M->Class);
             if (M->Level) Top += L", level " + std::to_wstring(M->Level);
             if (M->HeroLevel) Top += L" (+" + std::to_wstring(M->HeroLevel) + L")";
@@ -1598,23 +2316,113 @@ namespace RaidHistory {
                 Changes += (Changes.empty() ? L"Changes: " : L", ") + SpName(Morph) + L" at " + Duration(At);
             }
             SetLine(2, Changes.empty() ? L"No SP change during the raid." : Changes);
+            SetLine(3, L"");
 
-            std::vector<std::pair<int, SkillStat>> Sorted(M->Skills.begin(), M->Skills.end());
+            std::map<int, SkillStat> BossSkills;
+            if (BossHitsOnly) {
+                for (const LoggedHit& H : PlayerHits) {
+                    if (!R->BossId || H.target != R->BossId) continue;
+                    const bool Miss = H.mode == 1 || H.mode == 4 || H.mode == 7;
+                    SkillStat& S = BossSkills[SkillKey(H.skill, H.effect)];
+                    S.Damage += Miss ? 0 : std::max(0, H.damage);
+                    S.Hits++;
+                    if (H.mode == 3 || H.mode == 6) S.Crits++;
+                    if (Miss) S.Misses++;
+                }
+            }
+            const auto& Shown = BossHitsOnly ? BossSkills : M->Skills;
+            const int64_t ShownTotal = BossHitsOnly ? M->BossDamage : M->Damage;
+            std::vector<std::pair<int, SkillStat>> Sorted(Shown.begin(), Shown.end());
             std::sort(Sorted.begin(), Sorted.end(), [](const auto& A, const auto& B) { return A.second.Damage > B.second.Damage; });
-            RowTargets.assign(TableRows, -2);
+            Records::SortRows(Sorted, Grid, [&](const auto& E, const int Column) {
+                const SkillStat& S = E.second;
+                const int Landed = S.Hits - S.Misses;
+                switch (Column) {
+                    case 0: return Records::SortKey::Of(SkillLabel(E.first));
+                    case 1: case 2: return Records::SortKey::Of(static_cast<double>(S.Damage));
+                    case 3: return Records::SortKey::Of(static_cast<double>(S.Hits));
+                    case 4: return Landed > 0 ? Records::SortKey::Of(static_cast<double>(S.Damage) / Landed) : Records::SortKey::Missing();
+                    case 5: return S.Hits ? Records::SortKey::Of(static_cast<double>(S.Crits) / S.Hits) : Records::SortKey::Missing();
+                    default: return Records::SortKey::Of(static_cast<double>(S.Misses));
+                }
+            });
+            RowTargets.assign(MaxRows, -2);
             FillRows(static_cast<int>(Sorted.size()), [&](const int Slot, const int At) {
                 const auto& [Skill, S] = Sorted[At];
                 const int Landed = S.Hits - S.Misses;
                 Grid.Set(Slot, 0, SkillLabel(Skill));
                 SetRowIcon(Slot, 0, SkillIcon(Skill));
                 Grid.Set(Slot, 1, Compact(S.Damage));
-                Grid.Set(Slot, 2, Percent(S.Damage, M->Damage));
+                Grid.Set(Slot, 2, Percent(S.Damage, ShownTotal));
                 Grid.Set(Slot, 3, std::to_wstring(S.Hits));
                 Grid.Set(Slot, 4, Landed > 0 ? Compact(S.Damage / Landed) : L"-");
-                Grid.Set(Slot, 5, std::to_wstring(S.Crits));
-                Grid.Set(Slot, 6, Percent(S.Crits, S.Hits));
-                Grid.Set(Slot, 7, std::to_wstring(S.Misses));
+                Grid.Set(Slot, 5, Percent(S.Crits, S.Hits));
+                Grid.Set(Slot, 6, std::to_wstring(S.Misses));
             });
+            ShowLoadout(*M, RaidLoadout, M->Id == R->Self);
+        }
+
+        void RefreshHits() {
+            Grid.SetColumns({{L"Time", 83}, {L"Skill", 154, 1, IconSize + 4}, {L"Target", 143}, {L"Damage", 75, 2},
+                             {L"Hit", 110, 1, 10}, {L"Effects P/T", 0}});
+            const auto* R = RaidAt(OpenRaid);
+            std::wstring Title = L"Player hit history";
+            if (R) for (const auto& M : R->Members) {
+                if (M.Id == OpenMember) { Title = MemberName(M) + L" · Hit history"; break; }
+            }
+            SetLine(0, Title, Gold);
+            std::vector<const LoggedHit*> Hits;
+            for (auto It = PlayerHits.rbegin(); It != PlayerHits.rend(); ++It)
+                if (!BossHitsOnly || (R && R->BossId && It->target == R->BossId)) Hits.push_back(&*It);
+            const auto TargetName = [](const LoggedHit& H) {
+                auto Name = GameData::MonsterName(H.targetVnum);
+                return Name.empty() ? L"#" + std::to_wstring(H.target) : Name;
+            };
+            Records::SortRows(Hits, Grid, [&](const LoggedHit* H, int Column) {
+                switch (Column) {
+                    case 0: return SortKey::Of(static_cast<double>(H->at));
+                    case 1: return SortKey::Of(SkillLabel(SkillKey(H->skill, H->effect, H->procCard)));
+                    case 2: return SortKey::Of(TargetName(*H));
+                    case 3: return SortKey::Of(static_cast<double>(H->damage));
+                    case 4: return SortKey::Of(static_cast<double>(H->mode * 2 + (H->enhanced == 1)));
+                    default: return SortKey::Of(static_cast<double>(H->playerEffects.size() + H->targetEffects.size()));
+                }
+            });
+            SetLine(1, !HitHistoryAvailable ? L"Packet log unavailable." : std::to_wstring(Hits.size()) + L" recorded attacks");
+            SetLine(2, L"Effects P/T shows observed player and target effects. ? means unknown.");
+            SetLine(3, L"");
+            RowTargets.assign(MaxRows, -2);
+            VisibleHits.assign(MaxRows, nullptr);
+            FillRows(static_cast<int>(Hits.size()), [&](int Slot, int At) {
+                const auto& H = *Hits[At];
+                VisibleHits[Slot] = &H;
+                wchar_t Time[32];
+                swprintf_s(Time, L"%02lld:%02lld.%03lld", H.at / 60000, H.at / 1000 % 60, H.at % 1000);
+                Grid.Set(Slot, 0, Time);
+                const int Skill = SkillKey(H.skill, H.effect, H.procCard);
+                Grid.Set(Slot, 1, SkillLabel(Skill));
+                SetRowIcon(Slot, 1, SkillIcon(Skill));
+                Grid.Set(Slot, 2, TargetName(H), R && H.target == R->BossId ? Gold
+                    : H.bossBar ? Color(255, 145, 205, 255) : Plain);
+                Grid.Set(Slot, 3, Compact(H.damage));
+                const bool Crit = H.mode == 3 || H.mode == 6;
+                const bool Miss = H.mode == 1 || H.mode == 4 || H.mode == 7;
+                const bool Enhanced = H.enhanced == 1;
+                Grid.Set(Slot, 4, Miss ? L"Miss" : Crit ? (Enhanced ? L"Enhanced crit" : L"Crit")
+                    : Enhanced ? L"Enhanced" : H.mode == 0 ? L"Normal" : L"Mode " + std::to_wstring(H.mode),
+                    Crit ? (Enhanced ? Color(255, 255, 154, 60) : Color(255, 254, 221, 2))
+                         : Enhanced ? Color(255, 145, 205, 255) : Plain);
+                Grid.Set(Slot, 5, (H.playerEffectsKnown ? std::to_wstring(H.playerEffects.size()) : L"?")
+                    + L" / " + (H.targetEffectsKnown ? std::to_wstring(H.targetEffects.size()) : L"?"));
+            });
+        }
+
+        void RefreshFilters() {
+            const size_t Count = Filtered(false).size();
+            SetText(Heading, std::to_wstring(Count) + (Count == 1 ? L" finished raid matches" : L" finished raids match")
+                                 + L" every filter.",
+                    Hint, MainWidth);
+            Pages.Update(0, 1);
         }
 
         void Refresh() {
@@ -1623,12 +2431,23 @@ namespace RaidHistory {
             RefreshSummary();
             HideRowIcons();
             Grid.SetActive(Current != View::List);
+            if (Current != View::Stats) {
+                Grid.SetRows(GridTop, RowStep);
+                ShownRows = TableRows;
+                Grid.SetShownRows(ShownRows);
+            }
             switch (Current) {
                 case View::List: RefreshList(); break;
                 case View::Stats: RefreshStats(); break;
                 case View::Raid: RefreshRaid(); break;
                 case View::Player: RefreshPlayer(); break;
+                case View::Hits: RefreshHits(); break;
                 case View::Weekly: RefreshWeekly(); break;
+                case View::Filters: RefreshFilters(); break;
+            }
+            if (const int On = ExtrasOn(); On != ShownExtraCount && MoreButton.Caption) {
+                ShownExtraCount = On;
+                MoreButton.Caption->SetText(On ? (L"More filters (" + std::to_wstring(On) + L")").c_str() : L"More filters");
             }
         }
 
@@ -1648,6 +2467,7 @@ namespace RaidHistory {
                 Go(View::Raid);
             } else if (Current == View::Raid) {
                 OpenMember = Target;
+                SetBossOnly(false);
                 Go(View::Player);
             } else if (Current == View::Stats) {
                 SetFilter(Kind == ByRaid ? RaidFilter : Kind == BySp ? SpFilter : PlayerFilter, Target);
@@ -1677,6 +2497,8 @@ namespace RaidHistory {
                 std::error_code Error;
                 std::filesystem::remove(LogDir() / Gone.Log, Error);
                 std::filesystem::remove(Packed(LogDir() / Gone.Log), Error);
+                for (const auto* Suffix : {L".hits-v1", L".hits-v2", L".hits-v3", L".hits-v4"})
+                    std::filesystem::remove(std::filesystem::path((LogDir() / Gone.Log).wstring() + Suffix), Error);
             }
             History.erase(History.begin() + Index);
             if (OpenRaid == Index) Current = View::List;
@@ -1801,6 +2623,47 @@ namespace RaidHistory {
             Go(Current);
         }
 
+        void ExtrasChanged() {
+            FilteredFrom = static_cast<size_t>(-1);
+            PageIndex = 0;
+            Dirty = true;
+        }
+
+        void __cdecl OnExtraPick(void* Argument, const int Index) {
+            const int Which = static_cast<int>(reinterpret_cast<intptr_t>(Argument));
+            if (Which < FirstChoiceExtra) return;
+            ExtraValues[Which] = std::clamp(Index, 0, static_cast<int>(Extras[Which].Choices.size()) - 1);
+            ExtrasChanged();
+        }
+
+        void __cdecl OnClearExtras(void*) {
+            for (int i = 0; i < ExtraCount; i++) {
+                ExtraValues[i] = i < FirstChoiceExtra ? -1 : 0;
+                ExtraTexts[i].clear();
+                if (!ExtraPickers[i]) continue;
+                if (i < FirstChoiceExtra) ExtraPickers[i]->SetText(L"");
+                else ExtraPickers[i]->SetSelected(0);
+            }
+            ExtrasChanged();
+        }
+
+        void ReadExtraTexts() {
+            for (int i = 0; i < FirstChoiceExtra; i++) {
+                if (!ExtraPickers[i]) continue;
+                std::wstring Text = ExtraPickers[i]->Text();
+                if (Text == ExtraTexts[i]) continue;
+                const int64_t Value = i == DateExtra ? ParseSpan(Text) : ParseAmount(Text);
+                ExtraTexts[i] = std::move(Text);
+                if (Value == ExtraValues[i]) continue;
+                ExtraValues[i] = Value;
+                ExtrasChanged();
+            }
+        }
+
+        void __cdecl OnMoreFilters(void*) {
+            Go(Current == View::Filters ? View::List : View::Filters);
+        }
+
         void __cdecl OnView(void* Argument) {
             Go(Argument ? View::Stats : View::List);
         }
@@ -1811,7 +2674,74 @@ namespace RaidHistory {
         }
 
         void __cdecl OnBack(void*) {
-            Go(Current == View::Player ? View::Raid : View::List);
+            Go(Current == View::Hits ? View::Player : Current == View::Player ? View::Raid : View::List);
+        }
+
+        bool LoadPlayerHits() {
+            const auto* R = RaidAt(OpenRaid);
+            if (!R || R->Log.empty()) return false;
+            if (R != &Active && HitsRaid == OpenRaid && HitsMember == OpenMember) return true;
+            HitsRaid = OpenRaid;
+            HitsMember = OpenMember;
+            const auto Log = LogDir() / R->Log;
+            const auto Cache = std::filesystem::path(Log.wstring() + L".hits-v4");
+            PlayerHits.clear();
+            std::istringstream Saved(ReadAll(Cache));
+            std::string Marker;
+            HitHistoryAvailable = R != &Active && (Saved >> Marker) && Marker == "hits-v4";
+            if (HitHistoryAvailable) {
+                LoggedHit H{};
+                std::string Line;
+                std::getline(Saved, Line);
+                while (std::getline(Saved, Line)) {
+                    std::istringstream Row(Line);
+                    if (!(Row >> H.at >> H.player >> H.target >> H.skill >> H.effect >> H.damage >> H.mode >> H.enhanced
+                              >> H.targetVnum >> H.procCard >> H.bossBar >> H.playerEffectsKnown >> H.targetEffectsKnown)) continue;
+                    for (auto* Effects : {&H.playerEffects, &H.targetEffects}) {
+                        Effects->clear();
+                        int Count = 0, Card = 0;
+                        Row >> Count;
+                        while (Count-- > 0 && Row >> Card) Effects->push_back(Card);
+                    }
+                    PlayerHits.push_back(H);
+                }
+            } else {
+                std::error_code Error;
+                HitHistoryAvailable = std::filesystem::exists(Log, Error) || std::filesystem::exists(Packed(Log), Error);
+                if (R == &Active && LogOut) LogOut.flush();
+                PlayerHits = ReadHits(Log, false);
+                if (HitHistoryAvailable && R != &Active && !PlayerHits.empty()) {
+                    std::ostringstream Out;
+                    Out << "hits-v4\n";
+                    for (const auto& H : PlayerHits) {
+                        Out << H.at << ' ' << H.player << ' ' << H.target << ' '
+                        << H.skill << ' ' << H.effect << ' ' << H.damage << ' ' << H.mode << ' ' << H.enhanced << ' '
+                        << H.targetVnum << ' ' << H.procCard << ' ' << H.bossBar << ' ' << H.playerEffectsKnown << ' ' << H.targetEffectsKnown;
+                        for (const auto* Effects : {&H.playerEffects, &H.targetEffects}) {
+                            Out << ' ' << Effects->size();
+                            for (int Card : *Effects) Out << ' ' << Card;
+                        }
+                        Out << '\n';
+                    }
+                    WriteFile(Cache, Out.str());
+                }
+            }
+            std::erase_if(PlayerHits, [](const LoggedHit& H) { return H.player != OpenMember; });
+            return true;
+        }
+
+        void __cdecl OnHits(void*) {
+            if (LoadPlayerHits()) Go(View::Hits);
+        }
+
+        void __cdecl OnBossHits(void*) {
+            if (!BossHitsOnly && Current == View::Player && !LoadPlayerHits()) {
+                Chat::Post(Host, "Trackers", "Raid History: this raid has no hit log, so its boss damage per skill isn't known.");
+                return;
+            }
+            SetBossOnly(!BossHitsOnly);
+            PageIndex = 0;
+            Dirty = true;
         }
 
         void __cdecl OnWeekly(void*) {
@@ -1863,18 +2793,19 @@ namespace RaidHistory {
             const auto TextWidth = static_cast<int16_t>(MainWidth - TextX - 6);
             C.Strip = AddRect(Host, C.Box, 0, 2, 4, CardHeight - 8, Good);
             C.Rule = AddRect(Host, C.Box, 0, CardHeight - 3, MainWidth, 1, Color(255, 80, 80, 80));
-            C.RaidIcon = WidgetKit::CreateItemIcon(Host, 12, 3, 28, -1);
+            C.RaidIcon = WidgetKit::CreateItemIcon(Host, 10, 3, 32, -1);
             if (C.RaidIcon) C.RaidIcon->keepTransparency = true;
             Attach(C.Box, C.RaidIcon);
-            C.Icon = WidgetKit::CreateItemIcon(Host, 12, 33, 28, -1);
+            C.Icon = WidgetKit::CreateItemIcon(Host, 10, 38, 32, -1);
             Attach(C.Box, C.Icon);
             C.Name = AddLabel(Host, C.Box, TextX, 2, static_cast<int16_t>(TextWidth - 216));
             C.Result = AddLabel(Host, C.Box, static_cast<int16_t>(MainWidth - 214), 2, 90, 2);
             C.When = AddLabel(Host, C.Box, static_cast<int16_t>(MainWidth - 116), 2, 110, 2);
-            C.Line2 = AddLabel(Host, C.Box, TextX, 19, TextWidth);
-            C.Line3 = AddLabel(Host, C.Box, TextX, 35, static_cast<int16_t>(TextWidth - 230));
-            C.Top = AddLabel(Host, C.Box, static_cast<int16_t>(TextX + TextWidth - 226), 35, 226, 2);
-            C.Bar = AddBar(C.Box, TextX, 53, TextWidth, 4, Gold, 0.0f);
+            C.Line2 = AddLabel(Host, C.Box, TextX, 18, TextWidth);
+            C.Line3 = AddLabel(Host, C.Box, TextX, 34, static_cast<int16_t>(TextWidth - 230));
+            C.Top = AddLabel(Host, C.Box, static_cast<int16_t>(TextX + TextWidth - 226), 34, 226, 2);
+            C.Line4 = AddLabel(Host, C.Box, TextX, 50, TextWidth);
+            C.Bar = AddBar(C.Box, TextX, 67, TextWidth, 4, Gold, 0.0f);
             C.Box->isInteractable = true;
             C.Hit = AddHitArea(Host, C.Box, 0, 0, MainWidth, CardHeight);
             return C;
@@ -1898,6 +2829,184 @@ namespace RaidHistory {
         Packet::SubscribePacket(Host, &OnSu);
         Packet::SubscribePacket(Host, &OnCInfo);
         Packet::SubscribePacket(Host, &OnIn);
+    }
+
+    bool LogWorthKeeping(const std::string& Text) {
+        return WorthLogging(Text);
+    }
+
+    std::string ReadPacketLog(const std::filesystem::path& File) {
+        std::error_code Error;
+        return std::filesystem::exists(File, Error) ? ReadAll(File) : Unpack(ReadAll(Packed(File)));
+    }
+
+    void BuildExpLoadout(TLBSWidget* Page, int Right, int Top, int Bottom) {
+        BuildLoadout(Page, ExpLoadout, Right, Top, Bottom);
+    }
+
+    void HideExpLoadout() { HideLoadout(ExpLoadout); }
+    void ForgetExpLoadout() { ExpLoadout = {}; }
+
+    void ShowExpLoadout(long Player, const std::wstring& Name, const LoggedLoadout& Gear) {
+        Member M;
+        M.Id = Player;
+        M.Name = Utf8(Name);
+        M.In = Gear.spawn;
+        M.Morph = Gear.morph;
+        const auto Parts = Split(M.In, ' ');
+        M.Class = Parts.size() > 12 ? static_cast<int>(Num(Parts[12])) : Gear.playerClass;
+        M.Level = Gear.level;
+        M.HeroLevel = Gear.heroLevel;
+        ShowLoadout(M, ExpLoadout, false, &Gear.equipment);
+        if (Gear.spawn.empty() && Gear.equipment.empty())
+            SetText(ExpLoadout.LoadoutText[1], L"Gear unavailable", Hint, LoadoutInfoWidth);
+    }
+
+    std::vector<std::wstring> ExpLoadoutHint(const LoggedLoadout& Gear, uint32_t& TitleColor) {
+        Member M;
+        M.In = Gear.spawn;
+        M.Morph = Gear.morph;
+        return LoadoutHint(M, ExpLoadout, TitleColor, &Gear.equipment);
+    }
+
+    std::vector<LoggedHit> ReadHits(const std::filesystem::path& File, bool Exp, std::map<long, LoggedLoadout>* Loadouts, long Self) {
+        std::vector<LoggedHit> Hits;
+        const auto Text = ReadPacketLog(File);
+        std::map<long, int64_t> Enhanced;
+        std::map<long, int> Monsters;
+        std::set<long> BossBars;
+        std::map<std::pair<int, long>, std::map<int, int64_t>> Effects;
+        const auto ReadEffects = [&](int Type, long Id, int64_t At, std::vector<int>& Cards) {
+            const auto It = Effects.find({Type, Id});
+            if (It == Effects.end()) return false;
+            std::erase_if(It->second, [&](const auto& E) { return E.second <= At; });
+            for (const auto& [Card, Until] : It->second) Cards.push_back(Card);
+            return true;
+        };
+        std::istringstream Log(Text);
+        std::string Line;
+        std::map<int, std::map<int, int>> ProcEvidence;
+        const LoggedHit* PriorExtraHit = nullptr;
+        while (std::getline(Log, Line)) {
+            const auto Fields = Records::Split(Line, '\t');
+            const size_t Direction = Exp ? 2 : 1;
+            if (Fields.size() <= Direction + 1 || Fields[Direction] != "<") continue;
+            const auto& Packet = Fields[Direction + 1];
+            const auto At = Records::Num(Fields[Exp ? 1 : 0]);
+            if (PriorExtraHit && Packet.starts_with("bf 3 ")) {
+                long Target = 0;
+                int Card = 0, Duration = 0;
+                if (sscanf_s(Packet.c_str(), "bf 3 %ld %*d.%d.%d", &Target, &Card, &Duration) == 3
+                    && Target == PriorExtraHit->target && At >= PriorExtraHit->at
+                    && At - PriorExtraHit->at <= 100 && Card > 0 && Duration > 0) {
+                    ++ProcEvidence[PriorExtraHit->effect][Card];
+                }
+            }
+            PriorExtraHit = nullptr;
+            if (!Exp && Packet.starts_with("in 3 ")) {
+                long Id = 0;
+                int Vnum = 0;
+                if (sscanf_s(Packet.c_str(), "in 3 %d %ld", &Vnum, &Id) == 2) Monsters[Id] = Vnum;
+            } else if (!Exp && Packet.starts_with("rboss 3 ")) {
+                long Id = 0;
+                if (sscanf_s(Packet.c_str(), "rboss 3 %ld", &Id) == 1) BossBars.insert(Id);
+            } else if (!Exp && Packet.starts_with("st 3 ")) {
+                const auto Parts = Records::Split(Packet, ' ');
+                if (Parts.size() < 9) continue;
+                auto& Snapshot = Effects[{3, static_cast<long>(Records::Num(Parts[2]))}];
+                std::map<int, int64_t> Updated;
+                for (size_t i = 9; i < Parts.size(); ++i) {
+                    if (Parts[i].find('.') == std::string::npos) continue;
+                    const int Card = std::atoi(Parts[i].c_str());
+                    if (Card <= 0) continue;
+                    const auto Prior = Snapshot.find(Card);
+                    Updated[Card] = Prior != Snapshot.end() && Prior->second > At ? Prior->second : At + 600000;
+                }
+                Snapshot = std::move(Updated);
+            } else if (!Exp && Packet.starts_with("bf_e ")) {
+                long Id = 0;
+                int Type = 0, Card = 0, Duration = 0;
+                if (sscanf_s(Packet.c_str(), "bf_e %d %ld %d %d", &Type, &Id, &Card, &Duration) == 4) {
+                    auto& ActiveEffects = Effects[{Type, Id}];
+                    if (Duration > 0) ActiveEffects[Card] = At + static_cast<int64_t>(Duration) * 100;
+                    else ActiveEffects.erase(Card);
+                }
+            } else if (!Exp && Packet.starts_with("bf ")) {
+                long Id = 0;
+                int Type = 0, Card = 0, Duration = 0;
+                if (sscanf_s(Packet.c_str(), "bf %d %ld %*d.%d.%d", &Type, &Id, &Card, &Duration) == 4) {
+                    auto& ActiveEffects = Effects[{Type, Id}];
+                    if (Duration > 0) ActiveEffects[Card] = At + static_cast<int64_t>(Duration) * 100;
+                    else ActiveEffects.erase(Card);
+                }
+            } else if (Packet.starts_with("eff 1 ")) {
+                long Id = 0;
+                int Effect = 0;
+                if (sscanf_s(Packet.c_str(), "eff 1 %ld %d", &Id, &Effect) == 2 && Effect == 15) Enhanced[Id] = At;
+            } else if (Packet.starts_with("su ")) {
+                LoggedHit H{};
+                int AttackerType = 0, TargetType = 0;
+                if (sscanf_s(Packet.c_str(), "su %d %ld %d %ld %d %*d %*d %d %*d %*d %*d %*d %d %d",
+                    &AttackerType, &H.player, &TargetType, &H.target, &H.skill, &H.effect, &H.damage, &H.mode) != 8
+                    || AttackerType != 1 || TargetType != 3 || H.mode == 5) continue;
+                H.at = At;
+                if (const auto It = Monsters.find(H.target); It != Monsters.end()) H.targetVnum = It->second;
+                H.playerEffectsKnown = ReadEffects(1, H.player, At, H.playerEffects);
+                H.targetEffectsKnown = ReadEffects(3, H.target, At, H.targetEffects);
+                const auto Marker = Enhanced.find(H.player);
+                H.enhanced = Marker != Enhanced.end() && At >= Marker->second && At - Marker->second <= 250 ? 1 : -1;
+                if (Marker != Enhanced.end() && H.skill > 0 && H.mode != 1 && H.mode != 4 && H.mode != 7) Enhanced.erase(Marker);
+                if (Exp || At >= 0) {
+                    Hits.push_back(std::move(H));
+                    if (Hits.back().skill == -1 && Hits.back().effect > 0) PriorExtraHit = &Hits.back();
+                }
+            } else if (Loadouts && Packet.starts_with("in 1 ")) {
+                const auto Parts = Records::Split(Packet, ' ');
+                if (Parts.size() > 13) (*Loadouts)[Records::Num(Parts[3])].spawn = Packet;
+            } else if (Loadouts && Self && Packet.starts_with("equip ")) {
+                const auto Parts = Records::Split(Packet, ' ');
+                auto& Gear = (*Loadouts)[Self].equipment;
+                Gear.clear();
+                for (size_t i = 3; i < Parts.size(); ++i) {
+                    const auto Line = Records::Split(Parts[i], '.');
+                    if (Line.size() >= 4) Gear[static_cast<int>(Records::Num(Line[0]))] =
+                        {std::abs(static_cast<int>(Records::Num(Line[1]))),
+                         static_cast<int>(Records::Num(Line[2])), static_cast<int>(Records::Num(Line[3]))};
+                }
+            } else if (Loadouts && Self && Packet.starts_with("c_info ")) {
+                const auto Fields = Split(Packet, ' ');
+                if (Fields.size() > 14 && Num(Fields[6]) == Self) {
+                    auto& Gear = (*Loadouts)[Self];
+                    Gear.playerClass = static_cast<int>(Num(Fields[11]));
+                    Gear.morph = static_cast<int>(Num(Fields[14]));
+                }
+            } else if (Loadouts && Self && Packet.starts_with("lev ")) {
+                const auto Fields = Split(Packet, ' ');
+                if (Fields.size() > 10) {
+                    auto& Gear = (*Loadouts)[Self];
+                    Gear.level = static_cast<int>(Num(Fields[1]));
+                    Gear.heroLevel = static_cast<int>(Num(Fields[10]));
+                }
+            } else if (Loadouts && Packet.starts_with("c_mode 1 ")) {
+                long Player = 0;
+                int Morph = 0;
+                if (sscanf_s(Packet.c_str(), "c_mode 1 %ld %d", &Player, &Morph) == 2)
+                    (*Loadouts)[Player].morph = Morph;
+            }
+        }
+        for (auto& H : Hits) {
+            H.bossBar = BossBars.contains(H.target);
+            if (H.skill != -1) continue;
+            const auto Found = ProcEvidence.find(H.effect);
+            if (Found == ProcEvidence.end() || Found->second.size() != 1) continue;
+            const auto [Card, Count] = *Found->second.begin();
+            if (Count >= 2 && !GameData::CardName(Card).empty()) H.procCard = Card;
+        }
+        return Hits;
+    }
+
+    void PackLog(const std::filesystem::path& File) {
+        PackLater({File});
     }
 
     void Shutdown() {
@@ -1962,6 +3071,19 @@ namespace RaidHistory {
             Learn(Id, Known[Id]);
             return;
         }
+        if (Header == "tc_info" && T.size() >= 3) {
+            for (auto& [Id, Each] : Known) {
+                if (Each.Name != T[2]) continue;
+                Each.Tc = Text;
+                Learn(Id, Each);
+            }
+            if (HasActive) {
+                for (Member& M : Active.Members) {
+                    if (M.Name == T[2]) M.Tc = Text;
+                }
+            }
+            return;
+        }
         if (Header == "c_mode" && T.size() >= 4 && T[1] == "1") {
             const long Id = static_cast<long>(Num(T[2]));
             const int Morph = static_cast<int>(Num(T[3]));
@@ -1980,6 +3102,14 @@ namespace RaidHistory {
         if (Header == "sayi") {
             if (int Left = 0; HasActive && Active.Hardcore && ReadTriesLeft(T, Active.Self, Left)) {
                 Active.TriesLeft = Left;
+                Revision++;
+            }
+            if (int64_t Gold = 0; HasActive && ReadReward(T, Active.Self, GoldMessage, Gold)) {
+                Active.RewardGold += Gold;
+                Revision++;
+            }
+            if (int64_t Reputation = 0; HasActive && ReadReward(T, Active.Self, ReputationMessage, Reputation)) {
+                Active.RewardReputation += Reputation;
                 Revision++;
             }
             if (HasActive && !Active.RewardAt && IsRewardMessage(T, Active.Self)) {
@@ -2074,6 +3204,9 @@ namespace RaidHistory {
 
         Heading = AddLabel(Host, Page, MainX, Top + 4, MainWidth);
         BackButton = AddButton(MainX, Top, 80, L"Back", &OnBack, 0);
+        HitsButton = AddButton(SideX + 88, Top, 110, L"Hit history", &OnHits, 0);
+        BossHitsButton = AddButton(SideX + 88, Top, 110, L"Boss only", &OnBossHits, 0);
+        PlayerBossButton = AddButton(SideX + 204, Top, 110, L"Boss only", &OnBossHits, 0);
         const wchar_t* KindNames[] = {L"By raid", L"By specialist", L"Players"};
         const int16_t KindWidths[] = {90, 110, 90};
         int16_t X = MainX;
@@ -2081,22 +3214,42 @@ namespace RaidHistory {
             KindButtons[i] = AddButton(X, Top, KindWidths[i], KindNames[i], &OnKind, i);
             X = static_cast<int16_t>(X + KindWidths[i] + 6);
         }
-        int16_t Y = Top + 32;
+        int16_t Y = LinesTop;
         for (TEWLabel*& Line : Lines) {
             Line = AddLabel(Host, Page, MainX, Y, MainWidth);
-            Y += 16;
+            Y += LineStep;
         }
-        Y += 6;
-        Grid.Build(Host, Page, MainX, Y, MainWidth, TableRows);
+        Grid.Build(Host, Page, MainX, GridTop, MainWidth, MaxRows);
+        HitEffectPanel = Widget::Create<TLBSWidget>(Host);
+        if (HitEffectPanel) {
+            HitEffectPanel->isInteractable = false;
+            Attach(Page, HitEffectPanel);
+            HitEffectBackground = AddRect(Host, HitEffectPanel, 0, 0, EffectWidth, 42, Color(255, 28, 30, 38));
+            for (int Side = 0; Side < 2; ++Side) {
+                const auto X = static_cast<int16_t>(8 + Side * EffectColumn);
+                SetText(AddLabel(Host, HitEffectPanel, X, 4, EffectColumn - 4),
+                        Side == 0 ? L"On the player" : L"On the monster", Gold, EffectColumn - 4);
+                for (int i = 0; i < EffectRows; ++i) {
+                    const auto Y = static_cast<int16_t>(22 + i * EffectStep);
+                    auto*& Icon = HitEffectIcons[Side][i];
+                    Icon = WidgetKit::CreateItemIcon(Host, X, Y, 16, -1);
+                    Attach(HitEffectPanel, Icon);
+                    HitEffectNames[Side][i] = AddLabel(Host, HitEffectPanel, X + 20, Y, EffectColumn - 24);
+                }
+            }
+            Show(HitEffectPanel, false);
+        }
+        Grid.BuildHeaderHits(Host, Page);
         for (auto& Icon : RowIcons) {
             Icon = WidgetKit::CreateItemIcon(Host, 0, 0, IconSize, -1);
             Attach(Page, Icon);
         }
         for (int Slot = 0; Slot < CardCount; Slot++) Cards[Slot] = BuildCard(static_cast<int16_t>(Top + 26 + Slot * CardHeight));
-        const auto Bottom = static_cast<int16_t>(std::max<int>(Grid.Bottom(), Top + 26 + CardCount * CardHeight));
+        BuildLoadout(Page, RaidLoadout, SideX + FullWidth, GridTop, TableBottom);
+        const auto Bottom = static_cast<int16_t>(std::max<int>(TableBottom, Top + 26 + CardCount * CardHeight));
         Pages.Build(Host, Page, static_cast<int16_t>(MainX + MainWidth / 2), static_cast<int16_t>(Bottom + 6));
 
-        Side.push_back(AddRect(Host, Page, static_cast<int16_t>(SideX + SideWidth + 6), Top, 1, static_cast<int16_t>(Bottom - Top + 20),
+        Side.push_back(AddRect(Host, Page, static_cast<int16_t>(SideX + SideWidth + 6), Top, 1, static_cast<int16_t>(SideRuleHeight - Top),
                               Color(255, 80, 80, 80)));
         const wchar_t* FilterNames[FilterCount] = {L"Character", L"Raid", L"Specialist", L"Played with", L"Result"};
         Y = Top;
@@ -2108,11 +3261,15 @@ namespace RaidHistory {
             PickerY[i] = static_cast<int16_t>(Y + 16);
             Y += 40;
         }
+        MoreButton = AddButton(SideX, Y, SideWidth, L"More filters", &OnMoreFilters, 0);
+        Side.push_back(MoreButton.Button);
+        ShownExtraCount = -1;
+        Y += 32;
         ListButton = AddButton(SideX, Y, 77, L"Raids", &OnView, 0);
         StatsButton = AddButton(SideX + 83, Y, 77, L"Stats", &OnView, 1);
         Side.push_back(ListButton.Button);
         Side.push_back(StatsButton.Button);
-        Y += 36;
+        Y = static_cast<int16_t>(SideLastY - 32 - SummaryLines * 16);
         for (TEWLabel*& Line : Summary) {
             Line = AddLabel(Host, Page, SideX, Y, SideWidth);
             Side.push_back(Line);
@@ -2135,7 +3292,7 @@ namespace RaidHistory {
             Desc.Y = PickerY[i];
             Desc.Width = SideWidth - 17;
             Desc.Placeholder = Placeholders[i];
-            Desc.Filterable = i == PlayerFilter;
+            Desc.Filterable = i == RaidFilter || i == SpFilter || i == PlayerFilter;
             Desc.OnPick = &OnPick;
             Desc.Argument = reinterpret_cast<void*>(static_cast<intptr_t>(i));
             Pickers[i] = WidgetKit::Dropdown::Create(Host, Desc);
@@ -2144,11 +3301,51 @@ namespace RaidHistory {
                 Side.push_back(Pickers[i]->Widget());
             }
         }
+        ExtraParts.clear();
+        constexpr int16_t ExtraLabelWidth = 240;
+        constexpr int16_t ExtraPickerWidth = 150;
+        constexpr int16_t ExtraStep = 27;
+        int16_t ExtraY[ExtraCount];
+        int16_t RowY = static_cast<int16_t>(Top + 28);
+        for (int i = 0; i < ExtraCount; i++) {
+            TEWLabel* Name = AddLabel(Host, Page, MainX, static_cast<int16_t>(RowY + 3), ExtraLabelWidth);
+            SetText(Name, Extras[i].Name, Plain, ExtraLabelWidth);
+            ExtraParts.push_back(Name);
+            ExtraY[i] = RowY;
+            RowY += ExtraStep;
+        }
+        for (const wchar_t* Note : {L"Type a number or pick one. Empty means any. 5k and 2m work too; for time, 2h, 7d 5h, 2w or today.",
+                                    L"Someone means the player picked in Played with, or anyone but you when no one is picked."}) {
+            TEWLabel* Line = AddLabel(Host, Page, MainX, static_cast<int16_t>(RowY + 2), MainWidth);
+            SetText(Line, Note, Hint, MainWidth);
+            ExtraParts.push_back(Line);
+            RowY += 16;
+        }
+        ClearExtrasButton = AddButton(MainX, static_cast<int16_t>(RowY + 6), 150, L"Clear these filters", &OnClearExtras, 0);
+        ExtraParts.push_back(ClearExtrasButton.Button);
+        for (int i = ExtraCount - 1; i >= 0; i--) {
+            WidgetKit::Dropdown::Desc Desc;
+            Desc.X = static_cast<int16_t>(MainX + ExtraLabelWidth + 8);
+            Desc.Y = ExtraY[i];
+            Desc.Width = ExtraPickerWidth;
+            Desc.Placeholder = i < FirstChoiceExtra ? L"" : Extras[i].Choices[0];
+            Desc.Filterable = false;
+            Desc.Editable = i < FirstChoiceExtra;
+            Desc.OnPick = &OnExtraPick;
+            Desc.Argument = reinterpret_cast<void*>(static_cast<intptr_t>(i));
+            ExtraPickers[i] = WidgetKit::Dropdown::Create(Host, Desc);
+            if (!ExtraPickers[i]) continue;
+            Attach(Page, ExtraPickers[i]->Widget());
+            ExtraParts.push_back(ExtraPickers[i]->Widget());
+            ExtraPickers[i]->SetItems({Extras[i].Choices.begin(), Extras[i].Choices.end()});
+            if (i < FirstChoiceExtra) ExtraPickers[i]->SetText(ExtraTexts[i]);
+            else ExtraPickers[i]->SetSelected(static_cast<int>(ExtraValues[i]));
+        }
         BuildMenu(Page);
         FilteredFrom = static_cast<size_t>(-1);
         ShowControls();
         Dirty = true;
-        return static_cast<int16_t>(Bottom + 30);
+        return PageHeight;
     }
 
     void ForgetPage() {
@@ -2156,14 +3353,26 @@ namespace RaidHistory {
         Heading = nullptr;
         for (auto& Line : Lines) Line = nullptr;
         for (auto& Line : Summary) Line = nullptr;
+        for (auto& Picker : ExtraPickers) Picker = nullptr;
+        ExtraParts.clear();
+        MoreButton = ClearExtrasButton = {};
         for (auto& C : Cards) C = {};
         for (auto& Icon : RowIcons) Icon = nullptr;
+        RaidLoadout = {};
         Menu = nullptr;
         for (auto& Button : MenuButtons) Button = nullptr;
         MenuRaid = -2;
         Grid.Forget();
         Pages.Forget();
         ListButton = StatsButton = BackButton = WeeklyButton = {};
+        HitsButton = {};
+        BossHitsButton = {};
+        PlayerBossButton = {};
+        HitsRaid = -1;
+        HitEffectPanel = nullptr;
+        HitEffectBackground = nullptr;
+        VisibleHits.clear();
+        PlayerHits.clear();
         for (auto& Button : WeeklyTabs) Button = {};
         for (auto& Button : KindButtons) Button = {};
         for (auto& Picker : Pickers) Picker = nullptr;
@@ -2185,6 +3394,10 @@ namespace RaidHistory {
         for (WidgetKit::Dropdown* Picker : Pickers) {
             if (Picker) Picker->Tick(Context);
         }
+        for (WidgetKit::Dropdown* Picker : ExtraPickers) {
+            if (Picker) Picker->Tick(Context);
+        }
+        if (Current == View::Filters) ReadExtraTexts();
         const bool PickerOpen = AnyPickerOpen();
         const bool Blocked = PickerOpen;
         const bool OverList = Current == View::List ? CardAt(Context) >= 0 : Grid.Contains(Context);
@@ -2197,6 +3410,7 @@ namespace RaidHistory {
         const bool OverName = Row >= 0 && Row < static_cast<int>(RowNames.size()) && !RowNames[Row].empty() && Grid.OverCell(Row, 0, Context);
         if (!OverName || Row != CopiedRow) CopiedRow = -1;
         std::vector<std::wstring> HintLines;
+        bool ShowEffects = false;
         uint32_t HintTitle = 0xFFFFFFFF;
         if (Card >= 0 && Cards[Card].When && Over(Cards[Card].When, 110, 16, Context)) {
             if (const Raid* R = RaidAt(RowTargets[Card])) HintLines = {WhenWithYear(R->Start)};
@@ -2208,7 +3422,50 @@ namespace RaidHistory {
         } else if (Row >= 0 && Grid.OverCell(Row, 7, Context)) {
             if (const Member* M = RowMember(Row)) HintLines = PickupLines(*M);
             HintTitle = 0xFFFFD65C;
+        } else if (Current == View::Player && !Blocked) {
+            if (const auto* R = RaidAt(OpenRaid)) for (const auto& M : R->Members) {
+                if (M.Id == OpenMember) { HintLines = LoadoutHint(M, RaidLoadout, HintTitle); break; }
+            }
+        } else if (Current == View::Hits && !Blocked) {
+            const int HitRow = Grid.RowAt(Context);
+            if (HitRow >= 0 && HitRow < static_cast<int>(VisibleHits.size()) && VisibleHits[HitRow]) {
+                const auto& H = *VisibleHits[HitRow];
+                if (Grid.OverCell(HitRow, 3, Context)) {
+                    auto Exact = std::to_wstring(H.damage);
+                    for (int i = static_cast<int>(Exact.size()) - 3; i > (H.damage < 0 ? 1 : 0); i -= 3)
+                        Exact.insert(i, 1, L',');
+                    HintLines = {std::move(Exact)};
+                }
+                else if (Grid.OverCell(HitRow, 5, Context)) {
+                    if (HitEffectPanel) {
+                        ShowEffects = true;
+                        const int Rows = std::clamp(static_cast<int>(std::max(H.playerEffects.size(), H.targetEffects.size())), 1, EffectRows);
+                        for (int Side = 0; Side < 2; ++Side) {
+                            const auto& Cards = Side == 0 ? H.playerEffects : H.targetEffects;
+                            const bool Known = Side == 0 ? H.playerEffectsKnown : H.targetEffectsKnown;
+                            for (int i = 0; i < EffectRows; ++i) {
+                                const bool Overflow = i == EffectRows - 1 && Cards.size() > EffectRows;
+                                const int Card = !Overflow && i < static_cast<int>(Cards.size()) ? Cards[i] : 0;
+                                auto Name = Card ? GameData::CardName(Card) : std::wstring{};
+                                if (Card && Name.empty()) Name = L"#" + std::to_wstring(Card);
+                                if (Overflow) Name = L"+" + std::to_wstring(Cards.size() - i) + L" more";
+                                else if (!Card && i == 0) Name = Known ? L"No active effects observed" : L"Unknown";
+                                WidgetKit::SetItemIcon(HitEffectIcons[Side][i], Card ? GameData::CardIcon(Card) : -1);
+                                SetText(HitEffectNames[Side][i], Name, Card ? Plain : Hint, EffectColumn - 24);
+                            }
+                        }
+                        const auto Height = static_cast<int16_t>(28 + Rows * EffectStep);
+                        const auto X = static_cast<int16_t>(std::max<int>(0, Grid.ColumnX(5) - EffectWidth - 6));
+                        const auto Y = static_cast<int16_t>(std::clamp<int>(Grid.RowTop(HitRow) - Height / 2, 0,
+                            std::max<int>(0, PageWidget->rect.bottom - PageWidget->rect.top - Height)));
+                        HitEffectPanel->rect = {X, Y, static_cast<int16_t>(X + EffectWidth), static_cast<int16_t>(Y + Height)};
+                        if (HitEffectBackground) HitEffectBackground->rect.bottom = Height;
+                        if (!HitEffectPanel->isVisible) HitEffectPanel->BubbleUp();
+                    }
+                }
+            }
         }
+        Show(HitEffectPanel, ShowEffects);
         if (HintLines.empty()) GameHint::Hide();
         else if (GameHint::Create(Host, Root)) GameHint::Show(HintLines, Context.mouseX, Context.mouseY, HintTitle);
 
@@ -2229,6 +3486,9 @@ namespace RaidHistory {
             if (const int Step = Pages.Clicked(Context)) {
                 PageIndex += Step;
                 Dirty = true;
+            } else if (Current != View::List && Current != View::Filters && Grid.HeaderClicked()) {
+                PageIndex = 0;
+                Dirty = true;
             } else if (OverName && (GetAsyncKeyState(VK_MENU) & 0x8000)) {
                 CopyToClipboard(RowNames[Row]);
                 CopiedRow = Row;
@@ -2244,5 +3504,164 @@ namespace RaidHistory {
         Dirty = false;
         ShownRevision = Revision;
         Refresh();
+        if (Grid.Relaid()) Dirty = true;
+    }
+
+    namespace {
+        constexpr int GinsengVnum = 284;
+        constexpr int16_t RewardBarWidth = 200, RewardBarHeight = 14, RewardBarGap = 3;
+        TEWGuageWidget* RewardBar = nullptr;
+        TEWLabel* RewardText = nullptr;
+        TLBSWidget* RewardRoot = nullptr;
+        TLBSWidget* BossGauge = nullptr;
+        ULONGLONG GaugeScanned = 0;
+        RECT PlacedUnder{};
+        std::wstring ShownReward;
+
+        double Formula(const int64_t BossMaxHp, const int TeamSize, const int MyHero, const int TeamHero) {
+            if (BossMaxHp <= 0 || TeamSize <= 0) return 0;
+            double Levels = 1.0;
+            if (MyHero > 0 && TeamHero > 0) Levels = std::min(1.0, std::pow(static_cast<double>(MyHero) / TeamHero, 2.0));
+            return static_cast<double>(BossMaxHp) * 0.16 / TeamSize * Levels;
+        }
+
+        int LearnedRevision = -1;
+        double Learned = 1.0;
+
+        double Factor() {
+            if (LearnedRevision != static_cast<int>(History.size())) {
+                LearnedRevision = static_cast<int>(History.size());
+                Learned = 1.0;
+                for (const Raid& R : History) {
+                    if (!R.Hardcore || R.BossVnum == GinsengVnum || R.RewardAt <= 0 || R.RewardLow <= 0 || R.RewardPlayers <= 0) continue;
+                    const Member* Me = SelfIn(R);
+                    const double Predicted = Formula(R.BossMaxHp, R.RewardPlayers, Me ? Me->HeroLevel : 0, TeamHeroLevel(R));
+                    if (Predicted <= 0) continue;
+                    const double Ratio = static_cast<double>(R.RewardLow) / Predicted;
+                    if (Ratio <= 1.1) Learned = std::max(Learned, Ratio);
+                }
+            }
+            return Learned;
+        }
+
+        void ShowReward(TLBSWidget* Widget, const bool Visible) {
+            if (Widget && Widget->isVisible != Visible) Widget->isVisible = Visible;
+        }
+
+        void HideRewardBar() {
+            ShowReward(RewardBar, false);
+            ShowReward(RewardText, false);
+        }
+
+        void CreateRewardBar(TLBSWidget* Root) {
+            RewardRoot = Root;
+            BossGauge = nullptr;
+            PlacedUnder = {};
+            ShownReward.clear();
+            if ((RewardBar = Widget::Create<TEWGuageWidget>(Host))) {
+                delete[] RewardBar->imageData.atlasFrames;
+                RewardBar->imageData.imageName = 1593835568;
+                RewardBar->imageData.frameCount = 2;
+                RewardBar->imageData.atlasFrames = new AtlasFrame[2]{{30, 4, 1, 1}, {510, 1, 1, 1}};
+                RewardBar->fillPercent = 0;
+                RewardBar->isInteractable = false;
+                RewardBar->dontBringFront = true;
+                RewardBar->isVisible = false;
+                RewardBar->parent = Root;
+                Root->childrenList->push_back(RewardBar);
+            }
+            if ((RewardText = Widget::Create<TEWLabel>(Host))) {
+                RewardText->textAlignment = 1;
+                RewardText->shadowStyle = 255;
+                RewardText->shadowColor = Color(255, 0, 0, 0);
+                RewardText->isInteractable = false;
+                RewardText->dontBringFront = true;
+                RewardText->SetText(L"");
+                RewardText->parent = Root;
+                ShowReward(RewardText, false);
+                Root->childrenList->push_back(RewardText);
+            }
+        }
+    }
+
+    void TickRewardBar(TLBSWidget* Root, const bool Enabled) {
+        if (!Root || !Root->childrenList) return;
+        if (Root != RewardRoot) CreateRewardBar(Root);
+        const bool Wanted = Enabled && HasActive && Active.Hardcore && Active.BossId && Active.BossMaxHp > 0
+                         && Active.BossVnum != GinsengVnum && !Active.BossKilledAt;
+        if (!Wanted) {
+            HideRewardBar();
+            return;
+        }
+        if (!BossGauge || Root->childrenList->index_of(BossGauge) < 0) {
+            BossGauge = nullptr;
+            if (const ULONGLONG Now = GetTickCount64(); Now - GaugeScanned >= 250) {
+                GaugeScanned = Now;
+                BossGauge = Records::RootChildOfClass(Root, "TNTBossGauge");
+            }
+        }
+        if (!BossGauge || !BossGauge->isVisible) {
+            HideRewardBar();
+            return;
+        }
+
+        const Member* Me = FindMember(Active.Self);
+        const int64_t Dealt = Me ? Me->BossDamage : 0;
+        const bool Unlocked = Active.RewardAt > 0;
+        const int TeamSize = !InStatus.empty() ? static_cast<int>(InStatus.size()) : static_cast<int>(Active.Members.size());
+        const double Needed = Formula(Active.BossMaxHp, TeamSize, Me ? Me->HeroLevel : 0, TeamHeroLevel(Active)) * Factor();
+
+        std::wstring Text;
+        float Fill = 1.0f;
+        if (Unlocked) {
+            Text = L"Reward unlocked";
+        } else if (Needed > 0) {
+            const int64_t Left = std::max<int64_t>(0, static_cast<int64_t>(std::ceil(Needed)) - Dealt);
+            Text = L"Reward: " + Thousands(Left) + L" damage left";
+            Fill = static_cast<float>(std::clamp(Dealt / Needed, 0.0, 1.0));
+        } else {
+            HideRewardBar();
+            return;
+        }
+
+        const RECT Under{BossGauge->rect.left, BossGauge->rect.top, BossGauge->rect.right, BossGauge->rect.bottom};
+        if (std::memcmp(&Under, &PlacedUnder, sizeof(RECT)) != 0) {
+            PlacedUnder = Under;
+            int16_t X = static_cast<int16_t>(Under.left + 5), Width = RewardBarWidth;
+            if (const TLBSWidget* Fill = Records::ChildOfClass(BossGauge, "TEWGuageWidget")) {
+                X = static_cast<int16_t>(Under.left + Fill->rect.left + 5);
+                Width = static_cast<int16_t>(Fill->rect.right - Fill->rect.left);
+            }
+            const auto Y = static_cast<int16_t>(Under.bottom + RewardBarGap);
+            if (RewardBar) RewardBar->rect = {X, Y, static_cast<int16_t>(X + Width), static_cast<int16_t>(Y + RewardBarHeight)};
+            if (RewardText) {
+                RewardText->rect = {static_cast<int16_t>(X + 5), static_cast<int16_t>(Y), static_cast<int16_t>(X + Width - 5), static_cast<int16_t>(Y + 30)};
+                RewardText->pxPerLine = Width - 10;
+            }
+        }
+        if (RewardBar) {
+            if (RewardBar->fillPercent != Fill) RewardBar->fillPercent = Fill;
+            const Color Tint = Unlocked ? Color(220, 60, 190, 80) : Color(220, 200, 150, 30);
+            if (std::memcmp(&RewardBar->gaugeColor, &Tint, sizeof(Color)) != 0) RewardBar->gaugeColor = Tint;
+        }
+        if (RewardText && Text != ShownReward) {
+            ShownReward = Text;
+            RewardText->SetText(Text.c_str());
+        }
+        ShowReward(RewardBar, true);
+        ShowReward(RewardText, true);
+    }
+
+    void HideRewardBar(const bool Destroy) {
+        HideRewardBar();
+        if (!Destroy) return;
+        for (TLBSWidget* Widget : {static_cast<TLBSWidget*>(RewardBar), static_cast<TLBSWidget*>(RewardText)}) {
+            if (Widget && Widget->parent && Widget->parent->childrenList && Widget->parent->childrenList->index_of(Widget) >= 0)
+                Widget->parent->childrenList->remove(Widget);
+        }
+        RewardBar = nullptr;
+        RewardText = nullptr;
+        RewardRoot = nullptr;
+        BossGauge = nullptr;
     }
 }

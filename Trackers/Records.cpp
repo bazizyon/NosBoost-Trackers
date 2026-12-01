@@ -324,11 +324,18 @@ namespace Records {
         }
     }
 
-    int SkillKey(const int SkillVnum, const long Effect) {
+    int SkillKey(const int SkillVnum, const long Effect, const int Card) {
+        if (SkillVnum < 0 && Card > 0) return -1000000 - Card;
         return SkillVnum >= 0 || Effect <= 0 ? SkillVnum : static_cast<int>(-Effect);
     }
 
+    static int ExtraHitCard(int Key) { return Key < -1000000 ? -Key - 1000000 : 0; }
+
     std::wstring SkillLabel(const int SkillVnum) {
+        if (const int Card = ExtraHitCard(SkillVnum)) {
+            auto Name = GameData::CardName(Card);
+            if (!Name.empty()) return Name;
+        }
         if (SkillVnum == -1) return L"Extra damage";
         if (SkillVnum < -1) return L"Extra damage (effect " + std::to_wstring(-SkillVnum) + L")";
         static bool Done = false;
@@ -340,6 +347,7 @@ namespace Records {
     }
 
     int16_t SkillIcon(const int SkillVnum) {
+        if (const int Card = ExtraHitCard(SkillVnum)) return GameData::CardIcon(Card);
         SkillLabel(SkillVnum);
         const SkillCatalog::Skill* Skill = SkillCatalog::Find(SkillVnum);
         return Skill ? Skill->Icon : static_cast<int16_t>(-1);
@@ -388,6 +396,15 @@ namespace Records {
             if (!List || !List->list) return;
             for (uint32_t i = 0; i < List->count; i++) FindMapLabel(List->list[i], Top, Depth + 1, Best, BestY);
         }
+    }
+
+    TLBSWidget* RootChildOfClass(const TLBSWidget* Root, const char* Name) {
+        const TLBSWidgetList* List = Root ? Root->childrenList : nullptr;
+        if (!List || !List->list) return nullptr;
+        for (uint32_t i = 0; i < List->count; i++) {
+            if (List->list[i] && IsClass(List->list[i], Name)) return List->list[i];
+        }
+        return nullptr;
     }
 
     std::wstring MinimapMapName(const TLBSWidget* Root) {
@@ -558,72 +575,180 @@ namespace Records {
         return Context.mouseX >= X && Context.mouseX < X + Width && Context.mouseY >= Y && Context.mouseY < Y + Height;
     }
 
+    TEWControlWidget* AddSprite(const ModHost* Host, TLBSWidget* Parent, const int16_t X, const int16_t Y, const int16_t Width,
+                                const int16_t Height, const uint32_t Atlas, const int16_t FrameX, const int16_t FrameY) {
+        TEWControlWidget* Sprite = AddRect(Host, Parent, X, Y, Width, Height, Plain);
+        if (!Sprite) return nullptr;
+        Sprite->imageData.imageName = Atlas;
+        Sprite->imageData.atlasFrames[0] = {FrameX, FrameY, Width, Height};
+        return Sprite;
+    }
+
+    const wchar_t* RarityWord(const int Rare) {
+        static const wchar_t* Words[] = {L"Damaged", L"Low-level", L"", L"Useful:", L"Good:", L"High quality:", L"Excellent:", L"Ancient:",
+                                         L"Mysterious:", L"Legendary:", L"Phenomenal:"};
+        return Rare >= -2 && Rare <= 8 ? Words[Rare + 2] : L"";
+    }
+
+    Color RarityColor(const int Rare) {
+        static const Color Colors[] = {Color(255, 255, 144, 133), Color(255, 255, 168, 204), Plain, Color(255, 192, 189, 252),
+                                       Color(255, 114, 255, 133), Color(255, 145, 205, 255), Color(255, 14, 249, 2),
+                                       Color(255, 248, 226, 179), Color(255, 254, 221, 2), Color(255, 178, 243, 4), Color(255, 255, 94, 0)};
+        return Rare >= -2 && Rare <= 8 ? Colors[Rare + 2] : Plain;
+    }
+
     void Table::Build(const ModHost* Host, TLBSWidget* Parent, const int16_t X, const int16_t Y, const int16_t TableWidth,
                       const int RowCount, const int16_t RowStep, const int ColumnCount) {
         Left = X;
         Top = Y;
         Width = TableWidth;
         Step = RowStep;
+        HeaderStep = RowStep;
         for (auto& Label : Header) Label = AddLabel(Host, Parent, X, Y, 10);
-        Cells.assign(RowCount, std::vector<TEWLabel*>(std::clamp(ColumnCount, 1, MaxColumns), nullptr));
+        const int Columns = std::clamp(ColumnCount, 1, MaxColumns);
+        Cells.assign(RowCount, std::vector<TEWLabel*>(Columns, nullptr));
+        Texts.assign(RowCount, std::vector<std::pair<std::wstring, Color>>(Columns, {L"", Plain}));
         for (int Row = 0; Row < RowCount; Row++) {
             const auto RowY = static_cast<int16_t>(RowTop(Row) + 2 + (Step - 17) / 2);
             for (auto& Label : Cells[Row]) Label = AddLabel(Host, Parent, X, RowY, 10);
         }
+        Shown = RowCount;
         Hits.assign(RowCount, nullptr);
         for (int Row = 0; Row < RowCount; Row++) Hits[Row] = AddHitArea(Host, Parent, X, RowTop(Row), TableWidth, Step);
+        BuildHeaderHits(Host, Parent);
+        HeaderClicks = true;
     }
 
-    void Table::SetColumns(const std::vector<Column>& Columns) {
+    namespace {
+        int16_t TextNeed(const std::wstring& Text, const int Indent) {
+            return static_cast<int16_t>(Text.empty() ? 0 : WidgetKit::MeasureText(1, Text.c_str()) + Indent + 4);
+        }
+
+        void SetRect(TLBSWidget* Widget, const int16_t X, const int16_t Y, const int16_t W, const int16_t H) {
+            if (!Widget) return;
+            if (Widget->rect.left == X && Widget->rect.top == Y && Widget->rect.right == X + W && Widget->rect.bottom == Y + H) return;
+            Widget->rect = {X, Y, static_cast<int16_t>(X + W), static_cast<int16_t>(Y + H)};
+        }
+    }
+
+    void Table::SetColumns(const std::vector<Column>& Columns, const int DefaultSort) {
+        ColumnCount = std::min(static_cast<int>(Columns.size()), MaxColumns);
+        Key.clear();
+        for (int C = 0; C < ColumnCount; C++) Key += (C ? std::wstring(Columns[C].Name) : L"") + L"|" + std::to_wstring(Columns[C].Width) + L"|";
+        Memo& M = Memos[Key];
+        for (int C = 0; C < MaxColumns; C++) {
+            const bool Used = C < ColumnCount;
+            Requested[C] = Used ? Columns[C].Width : 0;
+            Aligns[C] = Used ? Columns[C].Align : 1;
+            Indents[C] = Used ? Columns[C].Indent : 0;
+            Sorts[C] = Used ? Columns[C].Sort : SortFirst::Never;
+            HeaderNames[C] = Used ? Columns[C].Name : L"";
+            if (Used) M.Needed[C] = std::max(M.Needed[C], TextNeed(HeaderNames[C], 0));
+        }
+        if (!M.Picked) M.SortColumn = DefaultSort < ColumnCount ? DefaultSort : -1;
+        if (M.SortColumn >= ColumnCount) M.SortColumn = -1;
+        for (auto& Row : Texts) {
+            for (auto& Cell : Row) Cell = {L"", Plain};
+        }
+        Layout();
+        ClearRows();
+    }
+
+    void Table::Layout() {
+        const Memo& M = Memory();
+        int16_t W[MaxColumns]{};
+        if (ColumnCount > 0) {
+            int Share[MaxColumns]{};
+            int X = Left, ShareSum = 0, NeedSum = 0;
+            for (int C = 0; C < ColumnCount; C++) {
+                Share[C] = Requested[C] ? Requested[C] : std::max(10, Left + Width - X);
+                X += Share[C] + 4;
+                ShareSum += Share[C];
+                W[C] = static_cast<int16_t>(std::max<int>(M.Needed[C], 16));
+                NeedSum += W[C];
+            }
+            const int Room = Width - 4 * (ColumnCount - 1);
+            if (NeedSum <= Room) {
+                const int Extra = Room - NeedSum;
+                int Given = 0;
+                for (int C = 0; C < ColumnCount; C++) {
+                    const int Add = ShareSum > 0 ? Extra * Share[C] / ShareSum : 0;
+                    W[C] = static_cast<int16_t>(W[C] + Add);
+                    Given += Add;
+                }
+                W[ColumnCount - 1] = static_cast<int16_t>(W[ColumnCount - 1] + Extra - Given);
+            } else {
+                int Flex = 0;
+                for (int C = 0; C < ColumnCount; C++) {
+                    if (Aligns[C] == 1) {
+                        Flex = C;
+                        break;
+                    }
+                }
+                W[Flex] = static_cast<int16_t>(std::max(40, W[Flex] - (NeedSum - Room)));
+            }
+        }
+        bool Changed = false;
         int16_t X = Left;
         for (int C = 0; C < MaxColumns; C++) {
-            const bool Used = C < static_cast<int>(Columns.size());
-            int16_t W = 0;
-            int16_t Indent = 0;
-            uint8_t Align = 1;
-            if (Used) {
-                W = Columns[C].Width ? Columns[C].Width : static_cast<int16_t>(std::max(10, Left + Width - X));
-                Align = Columns[C].Align;
-                Indent = std::min<int16_t>(Columns[C].Indent, static_cast<int16_t>(W - 1));
-            }
-            Widths[C] = W;
+            const bool Used = C < ColumnCount;
+            const int16_t ColumnW = Used ? W[C] : 0;
+            if (Widths[C] != ColumnW || Lefts[C] != X) Changed = true;
+            Widths[C] = ColumnW;
             Lefts[C] = X;
-            Indents[C] = Indent;
+            const int16_t Indent = Used ? std::min<int16_t>(Indents[C], static_cast<int16_t>(std::max<int16_t>(ColumnW - 1, 0))) : 0;
             auto Move = [&](TEWLabel* Label, const int16_t Shift) {
                 if (!Label) return;
-                const int16_t Y = Label->rect.top;
-                const auto CellX = static_cast<int16_t>(X + Shift);
-                const auto CellW = std::max<int16_t>(static_cast<int16_t>(W - Shift), 1);
-                Label->rect = {CellX, Y, static_cast<int16_t>(CellX + CellW), static_cast<int16_t>(Y + 30)};
-                Label->textAlignment = Align;
-                Label->pxPerLine = CellW;
+                const auto CellW = std::max<int16_t>(static_cast<int16_t>(ColumnW - Shift), 1);
+                SetRect(Label, static_cast<int16_t>(X + Shift), Label->rect.top, CellW, 30);
+                if (Label->pxPerLine != CellW) Label->pxPerLine = CellW;
+                if (Label->textAlignment != Aligns[C]) Label->textAlignment = Aligns[C];
                 Show(Label, Used);
             };
             Move(Header[C], 0);
-            for (auto& Row : Cells) {
-                if (C < static_cast<int>(Row.size())) Move(Row[C], Indent);
+            for (int Row = 0; Row < static_cast<int>(Cells.size()); Row++) {
+                if (C >= static_cast<int>(Cells[Row].size())) continue;
+                Move(Cells[Row][C], Indent);
+                const auto& [Text, Tint] = Texts[Row][C];
+                if (Used && !Text.empty()) SetText(Cells[Row][C], Text, Tint, std::max(1, ColumnW - Indent));
             }
-            SetText(Header[C], Used ? Columns[C].Name : L"", Hint, std::max<int16_t>(W, 1));
-            if (Used) X = static_cast<int16_t>(X + W + 4);
+            if (TEWGraphicButtonWidget* Hit = HeaderHits[C]) {
+                SetRect(Hit, X, Top, std::max<int16_t>(ColumnW, 1), HeaderStep);
+                Show(Hit, Used && HeaderClicks && Active && Sorts[C] != SortFirst::Never);
+            }
+            if (Used) X = static_cast<int16_t>(X + ColumnW + 4);
         }
-        for (int Row = 0; Row < static_cast<int>(Hits.size()); Row++) {
-            if (!Hits[Row]) continue;
-            const int16_t Y = RowTop(Row);
-            Hits[Row]->rect = {Left, Y, static_cast<int16_t>(Left + Width), static_cast<int16_t>(Y + Step)};
-        }
-        ClearRows();
+        for (int Row = 0; Row < static_cast<int>(Hits.size()); Row++) SetRect(Hits[Row], Left, RowTop(Row), Width, Step);
+        Tint();
+        if (Changed) Moved = true;
+    }
+
+    void Table::Tint() {
+        const int Sorted = Memory().SortColumn;
+        for (int C = 0; C < ColumnCount; C++) SetText(Header[C], HeaderNames[C], C == Sorted ? Gold : Hint, std::max<int16_t>(Widths[C], 1));
     }
 
     void Table::Set(const int Row, const int Column, const std::wstring& Text, const Color& Tint) {
         if (Row < 0 || Row >= Rows() || Column < 0 || Column >= MaxColumns || !Widths[Column]) return;
         if (Column >= static_cast<int>(Cells[Row].size())) return;
-        SetText(Cells[Row][Column], Text, Tint, std::max(1, Widths[Column] - Indents[Column]));
+        Texts[Row][Column] = {Text, Tint};
+        const int16_t Need = TextNeed(Text, Indents[Column]);
+        if (Need > Memory().Needed[Column]) {
+            Memos[Key].Needed[Column] = Need;
+            if (Need > Widths[Column]) {
+                Layout();
+                return;
+            }
+        }
+        const int16_t Indent = std::min<int16_t>(Indents[Column], static_cast<int16_t>(Widths[Column] - 1));
+        SetText(Cells[Row][Column], Text, Tint, std::max(1, Widths[Column] - Indent));
     }
 
     void Table::ClearRows() {
-        for (auto& Row : Cells) {
-            for (TEWLabel* Label : Row) {
-                if (Label) Label->SetText(L"");
+        for (int Row = 0; Row < static_cast<int>(Cells.size()); Row++) {
+            for (int C = 0; C < static_cast<int>(Cells[Row].size()); C++) {
+                if (Cells[Row][C]) Cells[Row][C]->SetText(L"");
+                Texts[Row][C] = {L"", Plain};
             }
         }
     }
@@ -638,7 +763,7 @@ namespace Records {
 
     bool Table::OverCell(const int Row, const int Column, const TickContext& Context) const {
         if (Row < 0 || Row >= Rows() || Column < 0 || Column >= MaxColumns || !Widths[Column]) return false;
-        if (Row < 0 || Row >= Rows() || Column < 0 || Column >= static_cast<int>(Cells[Row].size())) return false;
+        if (Column >= static_cast<int>(Cells[Row].size())) return false;
         return RowAt(Context) == Row && Over(Cells[Row][Column], Widths[Column], Step, Context);
     }
 
@@ -649,30 +774,108 @@ namespace Records {
     void Table::SetActive(const bool Value) {
         if (Active == Value) return;
         Active = Value;
-        for (TEWGraphicButtonWidget* Hit : Hits) {
-            if (Hit) Hit->isVisible = Value;
+        for (int Row = 0; Row < static_cast<int>(Hits.size()); Row++) {
+            if (Hits[Row]) Hits[Row]->isVisible = Value && Row < Shown;
         }
+        for (int C = 0; C < MaxColumns; C++) Show(HeaderHits[C], Value && HeaderClicks && C < ColumnCount && Sorts[C] != SortFirst::Never);
+    }
+
+    void Table::SetRows(const int16_t Y, const int16_t RowStep) {
+        if (Y == Top && RowStep == Step) return;
+        Top = Y;
+        Step = RowStep;
+        auto MoveTo = [](TLBSWidget* Widget, const int16_t NewTop, const int16_t Height) {
+            if (!Widget) return;
+            Widget->rect.top = NewTop;
+            Widget->rect.bottom = static_cast<int16_t>(NewTop + Height);
+        };
+        for (TEWLabel* Label : Header) {
+            if (Label) MoveTo(Label, Top, static_cast<int16_t>(Label->rect.bottom - Label->rect.top));
+        }
+        for (TEWGraphicButtonWidget* Hit : HeaderHits) MoveTo(Hit, Top, HeaderStep);
+        for (int Row = 0; Row < static_cast<int>(Cells.size()); Row++) {
+            const auto LabelY = static_cast<int16_t>(RowTop(Row) + 2 + (Step - 17) / 2);
+            for (TEWLabel* Label : Cells[Row]) {
+                if (Label) MoveTo(Label, LabelY, static_cast<int16_t>(Label->rect.bottom - Label->rect.top));
+            }
+            if (Row < static_cast<int>(Hits.size())) MoveTo(Hits[Row], RowTop(Row), Step);
+        }
+    }
+
+    void Table::SetShownRows(const int Count) {
+        if (Count == Shown) return;
+        Shown = Count;
+        for (int Row = 0; Row < static_cast<int>(Hits.size()); Row++) Show(Hits[Row], Active && Row < Shown);
+    }
+
+    void Table::BuildHeaderHits(const ModHost* Host, TLBSWidget* Parent) {
+        if (HitsBuilt) return;
+        HitsBuilt = true;
+        for (auto& Hit : HeaderHits) {
+            Hit = AddHitArea(Host, Parent, Left, Top, 1, Step);
+            Show(Hit, false);
+        }
+    }
+
+    void Table::SetHeaderClicks(const bool On) {
+        if (HeaderClicks == On) return;
+        HeaderClicks = On;
+        for (int C = 0; C < MaxColumns; C++) Show(HeaderHits[C], On && Active && C < ColumnCount && Sorts[C] != SortFirst::Never);
+    }
+
+    int Table::HeaderAt() const {
+        if (!Active || !HeaderClicks) return -1;
+        for (int C = 0; C < ColumnCount; C++) {
+            if (Widths[C] && Hovered(HeaderHits[C])) return C;
+        }
+        return -1;
+    }
+
+    bool Table::HeaderClicked() {
+        const int C = HeaderAt();
+        if (C < 0 || Sorts[C] == SortFirst::Never) return false;
+        Memo& M = Memos[Key];
+        M.Picked = true;
+        if (M.SortColumn == C) {
+            M.Flipped = !M.Flipped;
+        } else {
+            M.SortColumn = C;
+            M.Flipped = false;
+        }
+        Tint();
+        return true;
+    }
+
+    void Table::SetHeaderTint(const int Column, const Color& Tint) {
+        if (Column < 0 || Column >= MaxColumns || !Widths[Column]) return;
+        SetText(Header[Column], HeaderNames[Column], Tint, Widths[Column]);
     }
 
     void Table::Forget() {
         for (auto& Label : Header) Label = nullptr;
+        for (auto& Hit : HeaderHits) Hit = nullptr;
+        HitsBuilt = false;
+        HeaderClicks = false;
         Cells.clear();
+        Texts.clear();
         Hits.clear();
         Active = true;
+        ColumnCount = 0;
     }
 
     void Pager::Build(const ModHost* Host, TLBSWidget* Parent, const int16_t CenterX, const int16_t Y) {
         Prev = AddLabel(Host, Parent, static_cast<int16_t>(CenterX - 50), Y, 20);
         Text = AddLabel(Host, Parent, static_cast<int16_t>(CenterX - 30), Y, 60, 3);
         Next = AddLabel(Host, Parent, static_cast<int16_t>(CenterX + 34), Y, 20);
+        Range = AddLabel(Host, Parent, static_cast<int16_t>(CenterX + 58), Y, 160);
         PrevHit = AddHitArea(Host, Parent, static_cast<int16_t>(CenterX - 50), Y, 20, 16);
         NextHit = AddHitArea(Host, Parent, static_cast<int16_t>(CenterX + 34), Y, 20, 16);
     }
 
     void Pager::Center(const int16_t CenterX) {
-        const int16_t Offsets[] = {-50, -30, 34};
-        TEWLabel* Parts[] = {Prev, Text, Next};
-        for (int i = 0; i < 3; i++) {
+        const int16_t Offsets[] = {-50, -30, 34, 58};
+        TEWLabel* Parts[] = {Prev, Text, Next, Range};
+        for (int i = 0; i < 4; i++) {
             if (!Parts[i]) continue;
             const int16_t W = static_cast<int16_t>(Parts[i]->rect.right - Parts[i]->rect.left);
             Parts[i]->rect.left = static_cast<int16_t>(CenterX + Offsets[i]);
@@ -683,11 +886,27 @@ namespace Records {
     }
 
     void Pager::Update(const int Page, const int Pages) {
+        SetText(Range, L"", Hint, 160);
         SetText(Text, Pages > 1 ? std::to_wstring(Page + 1) + L" / " + std::to_wstring(Pages) : L"", Hint, 60);
         SetText(Prev, Page > 0 ? L"<" : L"", Plain, 20);
         SetText(Next, Page + 1 < Pages ? L">" : L"", Plain, 20);
         if (PrevHit && PrevHit->isVisible != (Page > 0)) PrevHit->isVisible = Page > 0;
         if (NextHit && NextHit->isVisible != (Page + 1 < Pages)) NextHit->isVisible = Page + 1 < Pages;
+    }
+
+    void Pager::Update(const int Page, const int Pages, const int PerPage, const int Total) {
+        SetText(Text, Pages > 1 ? std::to_wstring(Page + 1) + L" / " + std::to_wstring(Pages) : L"", Hint, 60);
+        SetText(Prev, Page > 0 ? L"<" : L"", Plain, 20);
+        SetText(Next, Page + 1 < Pages ? L">" : L"", Plain, 20);
+        if (PrevHit && PrevHit->isVisible != (Page > 0)) PrevHit->isVisible = Page > 0;
+        if (NextHit && NextHit->isVisible != (Page + 1 < Pages)) NextHit->isVisible = Page + 1 < Pages;
+        std::wstring Shown;
+        if (Pages > 1 && PerPage > 0 && Total > 0) {
+            const int First = Page * PerPage + 1;
+            const int Last = std::min(Total, First + PerPage - 1);
+            Shown = std::to_wstring(First) + L" - " + std::to_wstring(Last) + L" of " + std::to_wstring(Total);
+        }
+        SetText(Range, Shown, Hint, 160);
     }
 
     int Pager::Clicked(const TickContext&) const {
@@ -697,7 +916,7 @@ namespace Records {
     }
 
     void Pager::Forget() {
-        Prev = Text = Next = nullptr;
+        Prev = Text = Next = Range = nullptr;
         PrevHit = NextHit = nullptr;
     }
 

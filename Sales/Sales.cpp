@@ -630,18 +630,8 @@ namespace Sales {
             return Name.empty() ? (Vnum > 0 ? L"Item #" + std::to_wstring(Vnum) : L"Unknown item") : Name;
         }
 
-        const wchar_t* RarityWord(const int Rare) {
-            static const wchar_t* Words[] = {L"Damaged", L"Low-level", L"", L"Useful:", L"Good:", L"High quality:", L"Excellent:", L"Ancient:",
-                                             L"Mysterious:", L"Legendary:", L"Phenomenal:"};
-            return Rare >= -2 && Rare <= 8 ? Words[Rare + 2] : L"";
-        }
-
-        Color RarityColor(const int Rare) {
-            static const Color Colors[] = {Color(255, 255, 144, 133), Color(255, 255, 168, 204), Plain, Color(255, 192, 189, 252),
-                                           Color(255, 114, 255, 133), Color(255, 145, 205, 255), Color(255, 14, 249, 2),
-                                           Color(255, 248, 226, 179), Color(255, 254, 221, 2), Color(255, 178, 243, 4), Color(255, 255, 94, 0)};
-            return Rare >= -2 && Rare <= 8 ? Colors[Rare + 2] : Plain;
-        }
+        const wchar_t* RarityWord(const int Rare) { return Records::RarityWord(Rare); }
+        Color RarityColor(const int Rare) { return Records::RarityColor(Rare); }
 
         std::wstring GearName(const int Vnum, const int Rare) {
             const std::wstring Word = RarityWord(Rare);
@@ -732,22 +722,36 @@ namespace Sales {
             return !Coins && !Bank && Items.size() == 1 && Items[0].Gear ? RarityColor(Items[0].Rare) : Plain;
         }
 
+        constexpr int16_t NothingIcon = -2;
+
+        void SetSlot(TNTIconWidget* Icon, IconProperties* Block, const int16_t IconId) {
+            if (!Icon || !Block) return;
+            if (IconId == NothingIcon) {
+                if (Icon->image) Icon->image = nullptr;
+                Show(Icon, true);
+                return;
+            }
+            if (!Icon->image) Icon->image = Block;
+            WidgetKit::SetItemIcon(Icon, IconId >= 0 ? IconId : static_cast<int16_t>(-1));
+        }
+
         int16_t FirstIcon(const std::vector<Stack>& Items, const int64_t Coins) {
             if (!Items.empty()) return GameData::ItemIcon(Items.front().Vnum);
-            return Coins ? GameData::ItemIcon(GoldVnum) : static_cast<int16_t>(-1);
+            return Coins ? GameData::ItemIcon(GoldVnum) : NothingIcon;
         }
 
         enum class View { List, Stats };
         enum StatsKind { ByItem, ByPlayer };
 
-        constexpr int TableRows = 15;
+        constexpr int MaxRows = 20;
+        int TableRows = 15;
         constexpr int TableColumns = 8;
         constexpr int CardCount = 5;
         constexpr int16_t Top = 4;
         constexpr int16_t SideX = 12;
         constexpr int16_t SideWidth = 160;
         constexpr int16_t MainX = SideX + SideWidth + 14;
-        constexpr int16_t CardHeight = 66;
+        constexpr int16_t CardHeight = (ListBottom - (Top + 26)) / CardCount;
         constexpr int SummaryLines = 7;
         constexpr int16_t IconSize = 16;
 
@@ -760,7 +764,7 @@ namespace Sales {
         Pager Pages;
         Clicks Click;
         Clicks RightClick{VK_RBUTTON};
-        TNTIconWidget* RowIcons[TableRows]{};
+        TNTIconWidget* RowIcons[MaxRows]{};
 
         enum MenuItem { MenuCopy, MenuDelete, MenuCount };
         constexpr int16_t MenuWidth = 130;
@@ -780,6 +784,8 @@ namespace Sales {
             TEWGuageWidget* Bar = nullptr;
             TNTIconWidget* Icon = nullptr;
             TNTIconWidget* Icon2 = nullptr;
+            IconProperties* Block = nullptr;
+            IconProperties* Block2 = nullptr;
             TEWGraphicButtonWidget* Hit = nullptr;
             TEWLabel* Name = nullptr;
             TEWLabel* Result = nullptr;
@@ -911,7 +917,10 @@ namespace Sales {
                 std::vector<std::wstring> Names{L"This character", L"All characters"};
                 PickerValues[CharacterFilter] = {ThisCharacter, -1};
                 int Selected = Filters[CharacterFilter] == -1 ? 1 : 0;
-                for (const auto& [Id, Name] : Characters) {
+                std::vector<std::pair<int, std::wstring>> ByCharacterName(Characters.begin(), Characters.end());
+                std::stable_sort(ByCharacterName.begin(), ByCharacterName.end(),
+                                 [](const auto& A, const auto& B) { return lstrcmpiW(A.second.c_str(), B.second.c_str()) < 0; });
+                for (const auto& [Id, Name] : ByCharacterName) {
                     if (Id == Filters[CharacterFilter]) Selected = static_cast<int>(Names.size());
                     Names.push_back(Name);
                     PickerValues[CharacterFilter].push_back(Id);
@@ -936,7 +945,7 @@ namespace Sales {
             }
             ItemSet.erase(0);
             std::vector<int> Items(ItemSet.begin(), ItemSet.end());
-            std::sort(Items.begin(), Items.end(), [](const int A, const int B) { return ItemName(A) < ItemName(B); });
+            std::sort(Items.begin(), Items.end(), [](const int A, const int B) { return lstrcmpiW(ItemName(A).c_str(), ItemName(B).c_str()) < 0; });
             std::vector<int16_t> Icons;
             for (const int Vnum : Items) Icons.push_back(GameData::ItemIcon(Vnum));
             FillPicker(ItemFilter, L"All items", Items, &ItemName, std::move(Icons));
@@ -973,7 +982,7 @@ namespace Sales {
         }
 
         void SetRowIcon(const int Slot, const int Column, const int16_t IconId) {
-            TNTIconWidget* Icon = Slot >= 0 && Slot < TableRows ? RowIcons[Slot] : nullptr;
+            TNTIconWidget* Icon = Slot >= 0 && Slot < MaxRows ? RowIcons[Slot] : nullptr;
             if (!Icon) return;
             const int16_t X = Grid.ColumnX(Column);
             const auto Y = static_cast<int16_t>(Grid.RowTop(Slot) + 1);
@@ -1015,7 +1024,7 @@ namespace Sales {
                 const int At = PageIndex * TableRows + Slot;
                 if (At < Count) Row(Slot, At);
             }
-            Pages.Update(PageIndex, PageCount);
+            Pages.Update(PageIndex, PageCount, TableRows, Count);
         }
 
         void RefreshSummary() {
@@ -1090,13 +1099,20 @@ namespace Sales {
                 SetText(C.Tag3, L"Got:", Hint, TagWidth);
                 SetText(C.Line2, Side(D.GoldOut, D.BankOut, D.Gave), SideColor(D.GoldOut, D.BankOut, D.Gave), TextWidth - TagWidth);
                 SetText(C.Line3, Side(D.GoldIn, D.BankIn, D.Got), SideColor(D.GoldIn, D.BankIn, D.Got), TextWidth - 166 - TagWidth);
-                WidgetKit::SetItemIcon(C.Icon, FirstIcon(D.Gave, D.GoldOut));
-                WidgetKit::SetItemIcon(C.Icon2, FirstIcon(D.Got, D.GoldIn));
+                SetSlot(C.Icon, C.Block, FirstIcon(D.Gave, D.GoldOut));
+                SetSlot(C.Icon2, C.Block2, FirstIcon(D.Got, D.GoldIn));
                 Show(C.Bar, false);
                 return;
             }
-            WidgetKit::SetItemIcon(C.Icon, GameData::ItemIcon(D.Vnum));
-            WidgetKit::SetItemIcon(C.Icon2, -1);
+            const int16_t ItemIconId = GameData::ItemIcon(D.Vnum);
+            const int16_t GoldIconId = GameData::ItemIcon(GoldVnum);
+            if (D.Kind == Purchase) {
+                SetSlot(C.Icon, C.Block, GoldIconId);
+                SetSlot(C.Icon2, C.Block2, ItemIconId);
+            } else {
+                SetSlot(C.Icon, C.Block, ItemIconId);
+                SetSlot(C.Icon2, C.Block2, D.Received > 0 ? GoldIconId : NothingIcon);
+            }
             if (D.Gear) SetText(C.Name, GearTitle(D.Vnum, D.Rare, D.Upgrade), RarityColor(D.Rare), TextWidth - 216);
             else SetText(C.Name, ItemName(D.Vnum) + L" x" + Thousands(D.Sold), Gold, TextWidth - 216);
             if (D.Kind == Purchase) {
@@ -1132,8 +1148,8 @@ namespace Sales {
             Show(C.Tag2, false);
             Show(C.Tag3, false);
             SetColor(C.Strip, StripOpen);
-            WidgetKit::SetItemIcon(C.Icon, GameData::ItemIcon(L.Vnum));
-            WidgetKit::SetItemIcon(C.Icon2, -1);
+            SetSlot(C.Icon, C.Block, GameData::ItemIcon(L.Vnum));
+            SetSlot(C.Icon2, C.Block2, -1);
             if (!L.Info.empty()) SetText(C.Name, GearTitle(L.Vnum, L.Rare, L.Upgrade), RarityColor(L.Rare), TextWidth - 216);
             else SetText(C.Name, ItemName(L.Vnum) + L" x" + Thousands(L.Amount), Gold, TextWidth - 216);
             SetText(C.Result, L"On sale " + std::to_wstring(L.Sold) + L"/" + std::to_wstring(L.Amount), L.Sold ? Gold : Plain, 90);
@@ -1177,7 +1193,7 @@ namespace Sales {
                 RowTargets[Slot] = Order[At - OpenCount];
                 FillCard(Cards[Slot], History[Order[At - OpenCount]]);
             }
-            Pages.Update(PageIndex, PageCount);
+            Pages.Update(PageIndex, PageCount, CardCount, Total);
         }
 
         struct ItemTally {
@@ -1239,7 +1255,21 @@ namespace Sales {
                 std::stable_sort(Sorted.begin(), Sorted.end(), [](const auto& A, const auto& B) { return A.second.Last > B.second.Last; });
                 Grid.SetColumns({{L"Item", 140, 1, IconSize + 4}, {L"Sold", 50, 2}, {L"Avg sell", 64, 2}, {L"Earned", 80, 2},
                                  {L"Bought", 50, 2}, {L"Avg buy", 64, 2}, {L"Spent", 0, 2}});
-                SetLine(0, std::to_wstring(Order.size()) + L" trades, sales and buys match the filters. Last traded first.", Gold);
+                Records::SortRows(Sorted, Grid, [&](const auto& E, const int Column) {
+                    const ItemTally& T = E.second;
+                    const auto Count = [](const int64_t V) { return V ? Records::SortKey::Of(static_cast<double>(V)) : Records::SortKey::Missing(); };
+                    switch (Column) {
+                        case 0: return Records::SortKey::Of(ItemName(E.first));
+                        case 1: return Count(T.Sold);
+                        case 2: return T.Sold ? Records::SortKey::Of(static_cast<double>(T.SoldValue) / static_cast<double>(T.Sold)) : Records::SortKey::Missing();
+                        case 3: return Count(T.Earned);
+                        case 4: return Count(T.Bought);
+                        case 5: return T.Bought ? Records::SortKey::Of(static_cast<double>(T.BoughtValue) / static_cast<double>(T.Bought)) : Records::SortKey::Missing();
+                        default: return Count(T.BoughtValue);
+                    }
+                });
+                SetLine(0, std::to_wstring(Order.size()) + L" trades, sales and buys match the filters."
+                           + (Grid.SortColumn() < 0 ? L" Last traded first; click a column title to sort." : L""), Gold);
                 SetLine(1, L"Counts the bazaar and trades of gold for one kind of item. Mixed trades only show in History.");
                 SetLine(2, L"Hover Sold for how much of your listings sold. Click an item to list its trades, sales and buys.");
                 FillRows(static_cast<int>(Sorted.size()), [&](const int Slot, const int At) {
@@ -1273,9 +1303,22 @@ namespace Sales {
             std::vector<std::pair<int, PlayerTally>> Sorted(Players.begin(), Players.end());
             std::stable_sort(Sorted.begin(), Sorted.end(), [](const auto& A, const auto& B) { return A.second.Trades > B.second.Trades; });
             Grid.SetColumns({{L"Player", 140}, {L"Trades", 50, 2}, {L"Gold got", 90, 2}, {L"Gold given", 90, 2}, {L"Items got", 70, 2},
-                             {L"Items given", 76, 2}, {L"Last trade", 0, 2}});
+                             {L"Items given", 76, 2}, {L"Last trade", 0, 2}}, 1);
+            Records::SortRows(Sorted, Grid, [&](const auto& E, const int Column) {
+                const PlayerTally& T = E.second;
+                switch (Column) {
+                    case 0: return Records::SortKey::Of(T.Name.empty() ? L"#" + std::to_wstring(E.first) : T.Name);
+                    case 1: return Records::SortKey::Of(static_cast<double>(T.Trades));
+                    case 2: return Records::SortKey::Of(static_cast<double>(T.GoldIn));
+                    case 3: return Records::SortKey::Of(static_cast<double>(T.GoldOut));
+                    case 4: return Records::SortKey::Of(static_cast<double>(T.ItemsIn));
+                    case 5: return Records::SortKey::Of(static_cast<double>(T.ItemsOut));
+                    default: return Records::SortKey::Of(static_cast<double>(T.Last));
+                }
+            });
             SetLine(0, std::to_wstring(Sorted.size()) + (Sorted.size() == 1 ? L" player" : L" players") + L" you traded with.", Gold);
-            SetLine(1, L"Most trades first. Items count every piece, so 15 Gillion Stones count 15.");
+            SetLine(1, std::wstring(Grid.SortColumn() < 0 ? L"Most trades first; click a column title to sort. " : L"")
+                       + L"Items count every piece, so 15 Gillion Stones count 15.");
             SetLine(2, L"Click a player to list your trades with them.");
             FillRows(static_cast<int>(Sorted.size()), [&](const int Slot, const int At) {
                 const auto& [Id, T] = Sorted[At];
@@ -1516,19 +1559,21 @@ namespace Sales {
             const auto TextWidth = static_cast<int16_t>(MainWidth - TextX - 6);
             C.Strip = AddRect(Host, C.Box, 0, 2, 4, CardHeight - 8, Good);
             AddRect(Host, C.Box, 0, CardHeight - 3, MainWidth, 1, Color(255, 80, 80, 80));
-            C.Icon = WidgetKit::CreateItemIcon(Host, 12, 3, 28, -1);
+            C.Icon = WidgetKit::CreateItemIcon(Host, 10, 3, 32, -1);
+            if (C.Icon) C.Block = C.Icon->image;
             Attach(C.Box, C.Icon);
-            C.Icon2 = WidgetKit::CreateItemIcon(Host, 12, 33, 28, -1);
+            C.Icon2 = WidgetKit::CreateItemIcon(Host, 10, CardHeight - 38, 32, -1);
+            if (C.Icon2) C.Block2 = C.Icon2->image;
             Attach(C.Box, C.Icon2);
-            C.Name = AddLabel(Host, C.Box, TextX, 2, static_cast<int16_t>(TextWidth - 216));
-            C.Result = AddLabel(Host, C.Box, static_cast<int16_t>(MainWidth - 214), 2, 90, 2);
-            C.When = AddLabel(Host, C.Box, static_cast<int16_t>(MainWidth - 116), 2, 110, 2);
-            C.Line2 = AddLabel(Host, C.Box, TextX, 19, TextWidth);
-            C.Line3 = AddLabel(Host, C.Box, TextX, 35, static_cast<int16_t>(TextWidth - 166));
-            C.Tag2 = AddLabel(Host, C.Box, TextX, 19, TagWidth);
-            C.Tag3 = AddLabel(Host, C.Box, TextX, 35, TagWidth);
-            C.Net = AddLabel(Host, C.Box, static_cast<int16_t>(TextX + TextWidth - 160), 35, 160, 2);
-            C.Bar = AddBar(C.Box, TextX, 53, TextWidth, 4, Good);
+            C.Name = AddLabel(Host, C.Box, TextX, 3, static_cast<int16_t>(TextWidth - 216));
+            C.Result = AddLabel(Host, C.Box, static_cast<int16_t>(MainWidth - 214), 3, 90, 2);
+            C.When = AddLabel(Host, C.Box, static_cast<int16_t>(MainWidth - 116), 3, 110, 2);
+            C.Line2 = AddLabel(Host, C.Box, TextX, 22, TextWidth);
+            C.Line3 = AddLabel(Host, C.Box, TextX, 41, static_cast<int16_t>(TextWidth - 166));
+            C.Tag2 = AddLabel(Host, C.Box, TextX, 22, TagWidth);
+            C.Tag3 = AddLabel(Host, C.Box, TextX, 41, TagWidth);
+            C.Net = AddLabel(Host, C.Box, static_cast<int16_t>(TextX + TextWidth - 160), 41, 160, 2);
+            C.Bar = AddBar(C.Box, TextX, CardHeight - 13, TextWidth, 4, Good);
             C.Box->isInteractable = true;
             C.Hit = AddHitArea(Host, C.Box, 0, 0, MainWidth, CardHeight);
             return C;
@@ -1666,16 +1711,17 @@ namespace Sales {
             Y += 16;
         }
         Y += 6;
-        Grid.Build(Host, Page, MainX, Y, MainWidth, TableRows, 17, TableColumns);
+        Grid.Build(Host, Page, MainX, Y, MainWidth, MaxRows, 17, TableColumns);
+        TableRows = std::clamp((ListBottom - Y) / 17 - 1, 1, MaxRows);
+        Grid.SetShownRows(TableRows);
         for (auto& Icon : RowIcons) {
             Icon = WidgetKit::CreateItemIcon(Host, 0, 0, IconSize, -1);
             Attach(Page, Icon);
         }
         for (int Slot = 0; Slot < CardCount; Slot++) Cards[Slot] = BuildCard(static_cast<int16_t>(Top + 26 + Slot * CardHeight));
-        const auto Bottom = static_cast<int16_t>(std::max<int>(Grid.Bottom(), Top + 26 + CardCount * CardHeight));
-        Pages.Build(Host, Page, static_cast<int16_t>(MainX + MainWidth / 2), static_cast<int16_t>(Bottom + 6));
+        Pages.Build(Host, Page, static_cast<int16_t>(MainX + MainWidth / 2), static_cast<int16_t>(ListBottom + 6));
 
-        AddRect(Host, Page, static_cast<int16_t>(SideX + SideWidth + 6), Top, 1, static_cast<int16_t>(Bottom - Top + 20), Color(255, 80, 80, 80));
+        AddRect(Host, Page, static_cast<int16_t>(SideX + SideWidth + 6), Top, 1, static_cast<int16_t>(SideRuleHeight - Top), Color(255, 80, 80, 80));
         const wchar_t* FilterNames[FilterCount] = {L"Character", L"Type", L"Item", L"Traded with", L"Bazaar result"};
         Y = Top;
         int16_t PickerY[FilterCount];
@@ -1687,7 +1733,7 @@ namespace Sales {
         }
         ListButton = AddButton(SideX, Y, 77, L"History", &OnView, 0);
         StatsButton = AddButton(SideX + 83, Y, 77, L"Stats", &OnView, 1);
-        Y += 36;
+        Y = static_cast<int16_t>(SideLastY - 20 - 8 - SummaryLines * 16);
         for (TEWLabel*& Line : Summary) {
             Line = AddLabel(Host, Page, SideX, Y, SideWidth);
             Y += 16;
@@ -1721,7 +1767,7 @@ namespace Sales {
         FilteredFrom = static_cast<size_t>(-1);
         ShowControls();
         Dirty = true;
-        return static_cast<int16_t>(std::max<int>(Bottom + 30, Y + 10));
+        return PageHeight;
     }
 
     void ForgetPage() {
@@ -1810,6 +1856,9 @@ namespace Sales {
             if (const int Step = Pages.Clicked(Context)) {
                 PageIndex += Step;
                 Dirty = true;
+            } else if (Current != View::List && Grid.HeaderClicked()) {
+                PageIndex = 0;
+                Dirty = true;
             } else {
                 if (Current == View::List) ShowItem(Card, Context);
                 else OpenRow(Grid.RowAt(Context));
@@ -1819,5 +1868,6 @@ namespace Sales {
         Dirty = false;
         ShownRevision = Revision;
         Refresh();
+        if (Grid.Relaid()) Dirty = true;
     }
 }
