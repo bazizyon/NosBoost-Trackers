@@ -1754,7 +1754,7 @@ namespace Sales {
             WidgetKit::Dropdown::Desc Desc;
             Desc.X = SideX;
             Desc.Y = PickerY[i];
-            Desc.Width = SideWidth - 17;
+            Desc.Width = SideWidth;
             Desc.Placeholder = Placeholders[i];
             Desc.Filterable = i == ItemFilter || i == PlayerFilter;
             Desc.ShowIcons = i == ItemFilter;

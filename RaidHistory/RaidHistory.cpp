@@ -432,10 +432,12 @@ namespace RaidHistory {
             if (Files.empty()) return;
             if (Packer.joinable()) Packer.join();
             Packer = std::thread([Files = std::move(Files)] {
-                for (const auto& File : Files) {
-                    if (StopPacking) break;
-                    PackFile(File);
-                }
+                try {
+                    for (const auto& File : Files) {
+                        if (StopPacking) break;
+                        PackFile(File);
+                    }
+                } catch (...) {}
             });
         }
 
@@ -3290,7 +3292,7 @@ namespace RaidHistory {
             WidgetKit::Dropdown::Desc Desc;
             Desc.X = SideX;
             Desc.Y = PickerY[i];
-            Desc.Width = SideWidth - 17;
+            Desc.Width = SideWidth;
             Desc.Placeholder = Placeholders[i];
             Desc.Filterable = i == RaidFilter || i == SpFilter || i == PlayerFilter;
             Desc.OnPick = &OnPick;
@@ -3303,7 +3305,7 @@ namespace RaidHistory {
         }
         ExtraParts.clear();
         constexpr int16_t ExtraLabelWidth = 240;
-        constexpr int16_t ExtraPickerWidth = 150;
+        constexpr int16_t ExtraPickerWidth = 167;
         constexpr int16_t ExtraStep = 27;
         int16_t ExtraY[ExtraCount];
         int16_t RowY = static_cast<int16_t>(Top + 28);

@@ -3450,14 +3450,14 @@ namespace ExpSession {
         WidgetKit::Dropdown::Desc Desc;
         Desc.X = SideX;
         Desc.Y = PickerY;
-        Desc.Width = SideWidth - 17;
+        Desc.Width = SideWidth;
         Desc.Placeholder = L"All maps";
         Desc.OnPick = &OnPickMap;
         MapPicker = WidgetKit::Dropdown::Create(CachedHost, Desc);
         if (MapPicker) Attach(Page, MapPicker->Widget());
 
         WidgetKit::Dropdown::Desc FixDesc;
-        FixDesc.Width = 210;
+        FixDesc.Width = 227;
         FixDesc.Placeholder = L"Pick this session's map";
         FixDesc.OnPick = &OnFixMap;
         MapFix = WidgetKit::Dropdown::Create(CachedHost, FixDesc);

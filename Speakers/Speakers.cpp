@@ -811,7 +811,7 @@ namespace Speakers {
             WidgetKit::Dropdown::Desc Desc;
             Desc.X = SideX;
             Desc.Y = static_cast<int16_t>(RowY(ExtraRow(i)) + 16);
-            Desc.Width = SideWidth - 17;
+            Desc.Width = SideWidth;
             Desc.Placeholder = i == ClassExtra ? Extras[i].Choices[0] : L"";
             Desc.Filterable = false;
             Desc.Editable = i != ClassExtra;
@@ -830,7 +830,7 @@ namespace Speakers {
             WidgetKit::Dropdown::Desc Desc;
             Desc.X = SideX;
             Desc.Y = PickerY[i];
-            Desc.Width = SideWidth - 17;
+            Desc.Width = SideWidth;
             Desc.Placeholder = Placeholders[i];
             Desc.Filterable = i == ItemFilter || i == SellerFilter;
             Desc.ShowIcons = i == ItemFilter;
@@ -873,7 +873,7 @@ namespace Speakers {
             if (Picker) Picker->Tick(Context);
         }
         for (int i = 0; i < ExtraCount; i++) {
-            if (ExtraPickers[i] && ExtraFits(i)) ExtraPickers[i]->Tick(Context);
+            if (ExtraPickers[i] && (ExtraFits(i) || ExtraPickers[i]->IsOpen())) ExtraPickers[i]->Tick(Context);
         }
         ReadExtraTexts();
         const bool Blocked = AnyPickerOpen();
