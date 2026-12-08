@@ -1,4 +1,12 @@
 #define NOMINMAX
+#include "TNTHintWidget.h"
+#include "TNTCharacterInventoryInfoWidget.h"
+#include "TNTItemList.h"
+#include "TNTCItemDataList.h"
+#include "TNTCSkillDataList.h"
+#include "TNTMapIDDataList.h"
+#include "TSceneManager.h"
+#include "TMapObjBase.h"
 #include <windows.h>
 
 #include "ModContract.h"
@@ -27,6 +35,14 @@ namespace {
         {TEWLabel::ClassName, TEWLabel::Version, TEWLabel::ExpectedSize},
         {TNTIconWidget::ClassName, TNTIconWidget::Version, TNTIconWidget::ExpectedSize},
         {TEWEditWidget::ClassName, TEWEditWidget::Version, TEWEditWidget::ExpectedSize},
+        {TNTHintWidget::ClassName, TNTHintWidget::Version, TNTHintWidget::ExpectedSize},
+        {TNTCharacterInventoryInfoWidget::ClassName, TNTCharacterInventoryInfoWidget::Version, TNTCharacterInventoryInfoWidget::ExpectedSize},
+        {TNTItemList::ClassName, TNTItemList::Version, TNTItemList::ExpectedSize},
+        {TNTCItemDataList::ClassName, TNTCItemDataList::Version, TNTCItemDataList::ExpectedSize},
+        {TNTCSkillDataList::ClassName, TNTCSkillDataList::Version, TNTCSkillDataList::ExpectedSize},
+        {TNTMapIDDataList::ClassName, TNTMapIDDataList::Version, TNTMapIDDataList::ExpectedSize},
+        {TSceneManager::ClassName, TSceneManager::Version, TSceneManager::ExpectedSize},
+        {TMapObjBase::ClassName, TMapObjBase::Version, TMapObjBase::ExpectedSize},
     };
 
     const ModHost* ActiveHost = nullptr;
@@ -47,6 +63,7 @@ namespace {
         ExpSession::OnRawPacket(Packet, IsSend);
         Sales::OnRawPacket(Packet, IsSend);
         Speakers::OnRawPacket(Packet, IsSend);
+        Misc::OnRawPacket(Packet, IsSend);
     }
 
     constexpr ULONGLONG BlinkMs = 500;
@@ -145,6 +162,7 @@ extern "C" {
         RaidHistory::Startup(Host);
         Sales::Startup(Host);
         Speakers::Startup(Host);
+        Misc::Startup(Host);
         Host->SetRawPacketObserver(&OnRawPacket);
         ActiveHost = Host;
     }
@@ -152,6 +170,7 @@ extern "C" {
     __declspec(dllexport) void ModShutdown() {
         if (ActiveHost) ActiveHost->SetRawPacketObserver(nullptr);
         ActiveHost = nullptr;
+        Misc::Shutdown();
         Speakers::Shutdown();
         Sales::Shutdown();
         RaidHistory::Shutdown();
@@ -167,6 +186,7 @@ extern "C" {
         Pins::Tick();
         ExpSession::Tick(const_cast<TLBSWidget*>(RootWidget), tickContext);
         Sales::Tick(const_cast<TLBSWidget*>(RootWidget));
+        Misc::Tick(const_cast<TLBSWidget*>(RootWidget), tickContext);
         TickLight();
     }
 

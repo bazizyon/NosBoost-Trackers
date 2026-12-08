@@ -45,6 +45,18 @@ namespace Sales {
     void ResetView();
 }
 
+namespace Misc {
+    void Startup(const ModHost* Host);
+    void Shutdown();
+    void OnRawPacket(const char* Packet, bool IsSend);
+    void Tick(TLBSWidget* Root, const TickContext& Context);
+
+    int16_t BuildPage(TLBSWidget* Page, int16_t Width);
+    void ForgetPage();
+    void TickPage(TLBSWidget* Root, const TickContext& Context);
+    void ResetView();
+}
+
 namespace Speakers {
     void Startup(const ModHost* Host);
     void Shutdown();

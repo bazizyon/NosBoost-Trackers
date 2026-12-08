@@ -33,6 +33,7 @@ add_library(Trackers SHARED
         RaidHistory/RaidHistory.cpp
         Sales/Sales.cpp
         Speakers/Speakers.cpp
+        Misc/Misc.cpp
         WidgetKit/WidgetKit.cpp
         WidgetKit/Dropdown.cpp
         WidgetKit/Slider.cpp
