@@ -1,4 +1,9 @@
 #define NOMINMAX
+#include "TNTCSkillDataList.h"
+#include "GameClass.h"
+#include "TSceneManager.h"
+#include "TMapObjBase.h"
+#include <cstddef>
 #include <windows.h>
 
 #include "SkillCatalog.h"
@@ -11,13 +16,13 @@
 namespace SkillCatalog {
     namespace {
         constexpr char ListClassName[] = "TNTCSkillDataList";
-        constexpr uint32_t VmtSelfPtr = 0x4C;
-        constexpr uint32_t VmtClassName = 0x2C;
-        constexpr uint32_t ListItems = 0x04;
-        constexpr uint32_t ListCount = 0x08;
-        constexpr uint32_t RecordVnum = 0x00;
-        constexpr uint32_t RecordIcon = 0x04;
-        constexpr uint32_t RecordName = 0x14;
+        constexpr uint32_t VmtSelfPtr = -GameClass::VmtSelf;
+        constexpr uint32_t VmtClassName = -GameClass::VmtClassName;
+        constexpr uint32_t ListItems = offsetof(TNTCSkillDataList, list);
+        constexpr uint32_t ListCount = offsetof(TNTCSkillDataList, count);
+        constexpr uint32_t RecordVnum = offsetof(NosSkillDefinition, vnum);
+        constexpr uint32_t RecordIcon = offsetof(NosSkillDefinition, icon);
+        constexpr uint32_t RecordName = offsetof(NosSkillDefinition, name);
         constexpr int MaxSkills = 100000;
 
         std::unordered_map<int, Skill> ByVnum;

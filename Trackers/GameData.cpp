@@ -1,4 +1,9 @@
 #define NOMINMAX
+#include "TNTCItemDataList.h"
+#include "GameClass.h"
+#include "TSceneManager.h"
+#include "TMapObjBase.h"
+#include <cstddef>
 #include <windows.h>
 
 #include "GameData.h"
@@ -19,15 +24,15 @@
 namespace GameData {
     namespace {
         constexpr char ListClassName[] = "TNTCItemDataList";
-        constexpr uint32_t VmtSelfPtr = 0x4C;
-        constexpr uint32_t VmtClassName = 0x2C;
-        constexpr uint32_t ListItems = 0x04;
-        constexpr uint32_t ListCount = 0x08;
-        constexpr uint32_t RecordVnum = 0x30;
-        constexpr uint32_t RecordName = 0x38;
-        constexpr uint32_t RecordIcon = 0x4A;
-        constexpr uint32_t RecordMorph = 0x4C;
-        constexpr uint32_t RecordSlot = 0x5E;
+        constexpr uint32_t VmtSelfPtr = -GameClass::VmtSelf;
+        constexpr uint32_t VmtClassName = -GameClass::VmtClassName;
+        constexpr uint32_t ListItems = offsetof(TNTCItemDataList, list);
+        constexpr uint32_t ListCount = offsetof(TNTCItemDataList, count);
+        constexpr uint32_t RecordVnum = offsetof(NosItemDefinition, vnum);
+        constexpr uint32_t RecordName = offsetof(NosItemDefinition, name);
+        constexpr uint32_t RecordIcon = offsetof(NosItemDefinition, icon);
+        constexpr uint32_t RecordMorph = offsetof(NosItemDefinition, morph);
+        constexpr uint32_t RecordSlot = offsetof(NosItemDefinition, equipSlot);
         constexpr int16_t SpSlot = 4;
         constexpr int MaxItems = 100000;
         constexpr int MaxRaidId = 200;
@@ -591,8 +596,8 @@ namespace GameData {
         static std::chrono::steady_clock::time_point LastAttempt;
         if (!Ready(SceneFound, LastAttempt, &FindScene)) return 0;
         const uintptr_t Scene = Follow(Follow(SceneGlobal));
-        const uintptr_t Player = Scene ? Follow(Scene + 0x30) : 0;
-        return Player ? static_cast<long>(Follow(Player + 0x08)) : 0;
+        const uintptr_t Player = Scene ? Follow(Scene + offsetof(TSceneManager, mapPlayerObjPtr)) : 0;
+        return Player ? static_cast<long>(Follow(Player + offsetof(TMapObjBase, objectID))) : 0;
     }
 
     std::wstring SpName(const int Morph) {

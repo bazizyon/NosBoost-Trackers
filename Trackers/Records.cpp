@@ -1,4 +1,7 @@
 #define NOMINMAX
+#include "TNTCharacterInventoryInfoWidget.h"
+#include "NosItemEntry.h"
+#include <cstddef>
 #include <windows.h>
 
 #include "Records.h"
@@ -16,6 +19,7 @@
 #include <ctime>
 #include <cwctype>
 #include <fstream>
+#include "GameClass.h"
 
 namespace Records {
     int64_t NowMs() {
@@ -362,7 +366,7 @@ namespace Records {
     }
 
     namespace {
-        constexpr ptrdiff_t VmtClassName = -0x2C;
+        constexpr ptrdiff_t VmtClassName = GameClass::VmtClassName;
 
         bool Copy(void* Out, const uintptr_t Address, const size_t Size) {
             __try {
@@ -440,17 +444,20 @@ namespace Records {
             if (!Child || !IsClass(Child, "TNTCharacterInventoryInfoWidget")) continue;
             uintptr_t List = 0, Entries = 0;
             uint32_t Count = 0;
-            if (!Copy(&List, reinterpret_cast<uintptr_t>(Child) + 0x228 + Type * 4, 4) || !List
-                || !Copy(&Entries, List + 4, 4) || !Copy(&Count, List + 8, 4) || Count > 512) return 0;
+            constexpr uintptr_t FirstList = offsetof(TNTCharacterInventoryInfoWidget, lists);
+            if (!Copy(&List, reinterpret_cast<uintptr_t>(Child) + FirstList + Type * 4, 4) || !List
+                || !Copy(&Entries, List + offsetof(TNTItemList, list), 4) || !Copy(&Count, List + offsetof(TNTItemList, count), 4)
+                || Count > 512) return 0;
             for (uint32_t k = 0; k < Count; k++) {
                 uintptr_t Record = 0, Item = 0, Definition = 0;
                 uint8_t ItemType = 0;
                 uint16_t ItemSlot = 0;
                 uint32_t Vnum = 0;
-                if (!Copy(&Record, Entries + k * 4, 4) || !Record || !Copy(&Item, Record, 4) || !Item) continue;
-                if (!Copy(&ItemType, Item + 0x1C, 1) || !Copy(&ItemSlot, Item + 0x1E, 2)) continue;
+                if (!Copy(&Record, Entries + k * 4, 4) || !Record || !Copy(&Item, Record + offsetof(NosSlotRecord, entry), 4) || !Item) continue;
+                if (!Copy(&ItemType, Item + offsetof(NosItemEntry, inventoryType), 1) || !Copy(&ItemSlot, Item + offsetof(NosItemEntry, slot), 2)) continue;
                 if (ItemType != Type || ItemSlot != Slot) continue;
-                if (Copy(&Definition, Item + 0x08, 4) && Definition && Copy(&Vnum, Definition + 0x30, 4)) return static_cast<int>(Vnum);
+                if (Copy(&Definition, Item + offsetof(NosItemEntry, definition), 4) && Definition
+                    && Copy(&Vnum, Definition + offsetof(NosItemDefinition, vnum), 4)) return static_cast<int>(Vnum);
             }
             return 0;
         }

@@ -1,4 +1,9 @@
 #define NOMINMAX
+#include "TNTMapIDDataList.h"
+#include "GameClass.h"
+#include "TSceneManager.h"
+#include "TMapObjBase.h"
+#include <cstddef>
 #include <windows.h>
 
 #include "MapCatalog.h"
@@ -11,13 +16,13 @@
 namespace MapCatalog {
     namespace {
         constexpr char ListClassName[] = "TNTMapIDDataList";
-        constexpr uint32_t VmtSelfPtr = 0x4C;
-        constexpr uint32_t VmtClassName = 0x2C;
-        constexpr uint32_t ListItems = 0x04;
-        constexpr uint32_t ListCount = 0x08;
-        constexpr uint32_t RecordFirst = 0x00;
-        constexpr uint32_t RecordLast = 0x04;
-        constexpr uint32_t RecordName = 0x0C;
+        constexpr uint32_t VmtSelfPtr = -GameClass::VmtSelf;
+        constexpr uint32_t VmtClassName = -GameClass::VmtClassName;
+        constexpr uint32_t ListItems = offsetof(TNTMapIDDataList, list);
+        constexpr uint32_t ListCount = offsetof(TNTMapIDDataList, count);
+        constexpr uint32_t RecordFirst = offsetof(NosMapRecord, first);
+        constexpr uint32_t RecordLast = offsetof(NosMapRecord, last);
+        constexpr uint32_t RecordName = offsetof(NosMapRecord, name);
         constexpr int MaxRanges = 100000;
 
         struct Range {

@@ -1,4 +1,5 @@
 ﻿#define NOMINMAX
+#include "GameClass.h"
 #include <windows.h>
 
 #include "ModContract.h"
@@ -267,7 +268,7 @@ namespace {
     TLBSWidget* AttachedRoot = nullptr;
 
     constexpr char TargetClassName[] = "TNTMonsterSummaryInfoWidget";
-    constexpr ptrdiff_t VmtClassName = -0x2C;
+    constexpr ptrdiff_t VmtClassName = GameClass::VmtClassName;
     constexpr int TargetMonster = 3;
     constexpr auto TargetRescanInterval = std::chrono::milliseconds(500);
     constexpr int MaxMobRows = 10;
@@ -307,7 +308,7 @@ namespace {
     Clock::time_point LastMobRefresh;
 
     constexpr uint16_t SettingsWidth = 760;
-    constexpr int PageCount = 5;
+    constexpr int PageCount = 6;
     constexpr int16_t HelpWidth = 22;
     TEWCustomPanelWidget* SettingsWindow = nullptr;
     TLBSWidget* Pages[PageCount]{};
@@ -1113,7 +1114,7 @@ namespace {
         Button->imageData.atlasFrames = new AtlasFrame[Frames.size()];
         std::copy(Frames.begin(), Frames.end(), Button->imageData.atlasFrames);
         Button->drawMode = 0;
-        *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(Button) + 0xAA) = static_cast<uint16_t>(Frames.size());
+        reinterpret_cast<TEWCustomPanelWidget*>(Button)->sliceCount = static_cast<uint16_t>(Frames.size());
         WidgetKit::SetOnClick(Button, OnClick, nullptr);
         Button->dontBringFront = true;
         Attach(Root, Button);
@@ -1263,19 +1264,18 @@ namespace {
     TNTIconWidget* CreateSkillIcon() {
         TNTIconWidget* Icon = Widget::Create<TNTIconWidget>(CachedHost);
         if (!Icon) return nullptr;
-        auto* Raw = reinterpret_cast<uint8_t*>(Icon);
         Icon->keepTransparency = false;
         Icon->resized = true;
-        *reinterpret_cast<float*>(Raw + 0x90) = 1.0f;
+        Icon->scale = 1.0f;
         Icon->imageIf = 4;
-        Raw[0xAB] = 1;
-        Raw[0xAC] = 1;
-        Raw[0xAE] = 10;
-        Raw[0xD3] = 1;
+        Icon->animate = true;
+        Icon->ownIcon = 1;
+        Icon->frameDelay = 10;
+        Icon->drawsAlone = 1;
         Icon->isInteractable = false;
         Icon->color = Color(254, 255, 255, 255);
         delete Icon->image;
-        Icon->image = reinterpret_cast<IconProperties*>(new uint8_t[0x40]{});
+        Icon->image = reinterpret_cast<IconProperties*>(new uint8_t[sizeof(IconProperties) > 0x40 ? sizeof(IconProperties) : 0x40]{});
         Icon->isVisible = false;
         return Icon;
     }
@@ -1994,7 +1994,7 @@ namespace {
             Place(Pages[i], 0, Records::PageTop, SettingsWidth, 600);
             Attach(SettingsWindow, Pages[i]);
         }
-        const wchar_t* PageNames[PageCount] = {L"DPS Meter", L"EXP", L"Raids", L"Sales", L"Speakers"};
+        const wchar_t* PageNames[PageCount] = {L"DPS Meter", L"EXP", L"Raids", L"Sales", L"Speakers", L"Misc"};
         for (int i = 0; i < PageCount; i++) {
             PageTabs[i] = WidgetKit::CreateGameTab(CachedHost, SettingsWindow, i, PageCount, PageNames[i], &OnPageTab,
                                                    reinterpret_cast<void*>(static_cast<intptr_t>(i)), WidgetKit::GameTabEdge::Top);
@@ -2092,6 +2092,7 @@ namespace {
         if (Pages[2]) PageHeights[2] = static_cast<uint16_t>(Records::PageTop + RaidHistory::BuildPage(Pages[2], SettingsWidth));
         if (Pages[3]) PageHeights[3] = static_cast<uint16_t>(Records::PageTop + Sales::BuildPage(Pages[3], SettingsWidth));
         if (Pages[4]) PageHeights[4] = static_cast<uint16_t>(Records::PageTop + Speakers::BuildPage(Pages[4], SettingsWidth));
+        if (Pages[5]) PageHeights[5] = static_cast<uint16_t>(Records::PageTop + Misc::BuildPage(Pages[5], SettingsWidth));
         const uint16_t Shared = *std::max_element(std::begin(PageHeights), std::end(PageHeights));
         for (uint16_t& Height : PageHeights) Height = Shared;
         ShowPage(Config.Page);
@@ -2104,6 +2105,11 @@ namespace {
     WidgetKit::WindowRaiser SettingsRaiser;
 
     void SyncSettings(TLBSWidget* Root, const TickContext& Context) {
+        static int DropdownPage = -1;
+        if (const int NowPage = SettingsWindow && SettingsWindow->isVisible ? ActivePage : -1; NowPage != DropdownPage) {
+            DropdownPage = NowPage;
+            WidgetKit::Dropdown::CloseAll();
+        }
         if (!SettingsWindow || !SettingsWindow->isVisible) {
             GameHint::Hide();
             return;
@@ -2122,6 +2128,10 @@ namespace {
         }
         if (ActivePage == 4) {
             Speakers::TickPage(Root, Context);
+            return;
+        }
+        if (ActivePage == 5) {
+            Misc::TickPage(Root, Context);
             return;
         }
         if (ActivePage != 0) {
@@ -2264,6 +2274,7 @@ namespace {
         RaidHistory::ResetView();
         Sales::ResetView();
         Speakers::ResetView();
+        Misc::ResetView();
         SyncSettingsChecks();
         Show(SettingsWindow, true);
         SettingsWindow->BubbleUp();
@@ -2283,6 +2294,7 @@ namespace DpsMeter {
     }
 
     void Shutdown() {
+        WidgetKit::Dropdown::CloseAll();
         RaidHistory::HideRewardBar(true);
         if (Window && !Window->isBeingDragged) {
             RememberMeterPosition();
@@ -2297,6 +2309,7 @@ namespace DpsMeter {
         PlayerLoaded = tickContext.isPlayerLoaded;
 
         if (!tickContext.isPlayerLoaded) {
+            WidgetKit::Dropdown::CloseAll();
             if (SettingsWindow && SettingsWindow->isVisible) {
                 RestoreSettingsAfterLoading = true;
                 Show(SettingsWindow, false);
@@ -2319,6 +2332,7 @@ namespace DpsMeter {
         }
 
         if (Root != AttachedRoot) {
+            WidgetKit::Dropdown::CloseAll();
             Window = nullptr;
             Tooltip = nullptr;
             LockToggle = nullptr;
@@ -2339,6 +2353,7 @@ namespace DpsMeter {
             RaidHistory::ForgetPage();
             Sales::ForgetPage();
             Speakers::ForgetPage();
+            Misc::ForgetPage();
             TargetWidget = nullptr;
             GameHint::Destroy();
             AttachedRoot = Root;
